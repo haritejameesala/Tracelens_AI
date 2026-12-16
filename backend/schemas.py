@@ -1,8 +1,9 @@
+import re
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 
 class RegisterRequest(BaseModel):
@@ -84,6 +85,8 @@ class EvidenceCreate(BaseModel):
     evidence_type: str = Field(min_length=1, max_length=100)
     payload: dict[str, Any]
     observed_at: datetime
+    environment: str | None = Field(default=None, max_length=100)
+    region: str | None = Field(default=None, max_length=100)
     # Client-submitted records are never allowed to self-assert authority.
     authority: Literal["unverified", "synthetic"] = "unverified"
     content_hash: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")
@@ -107,6 +110,220 @@ class EvidenceResponse(BaseModel):
     payload: dict[str, Any]
     observed_at: datetime
     recorded_at: datetime
+    verified_at: datetime | None
     authority: str
+    source_kind: str
+    environment: str | None
+    region: str | None
+    source_metadata: dict[str, Any]
+    confidence: float | None
     content_hash: str | None
     model_config = ConfigDict(from_attributes=True)
+
+
+ArchitectureEventKind = Literal[
+    "attribute_set", "attribute_removed", "dependency_added", "dependency_removed", "identity_changed"
+]
+
+
+class ArchitectureEventCreate(BaseModel):
+    project_id: UUID
+    component_id: UUID
+    environment: str = Field(min_length=1, max_length=100)
+    region: str | None = Field(default=None, max_length=100)
+    event_kind: ArchitectureEventKind
+    valid_from: datetime
+    evidence_id: UUID
+    attribute_path: str | None = Field(default=None, max_length=300)
+    value: Any = None
+    related_component_id: UUID | None = None
+    identity_value: str | None = Field(default=None, max_length=300)
+    supersedes_event_id: UUID | None = None
+    note: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("valid_from")
+    @classmethod
+    def valid_from_must_include_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("valid_from must include a timezone")
+        return value
+
+    @model_validator(mode="after")
+    def validate_event_shape(self) -> "ArchitectureEventCreate":
+        if self.event_kind in {"attribute_set", "attribute_removed"}:
+            if not self.attribute_path:
+                raise ValueError("Attribute events require attribute_path")
+            if self.event_kind == "attribute_set" and self.value is None:
+                raise ValueError("attribute_set requires a non-null value")
+        if self.event_kind in {"dependency_added", "dependency_removed"} and not self.related_component_id:
+            raise ValueError("Dependency events require related_component_id")
+        if self.event_kind == "identity_changed" and not self.identity_value:
+            raise ValueError("identity_changed requires identity_value")
+        return self
+
+
+class ArchitectureEventResponse(BaseModel):
+    id: UUID
+    organization_id: UUID
+    project_id: UUID
+    component_id: UUID
+    environment: str
+    region: str | None
+    event_kind: str
+    attribute_path: str | None
+    value: Any
+    related_component_id: UUID | None
+    identity_value: str | None
+    valid_from: datetime
+    recorded_at: datetime
+    sequence_no: int
+    supersedes_event_id: UUID | None
+    evidence_id: UUID
+    note: str | None
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ArchitectureStateResponse(BaseModel):
+    component_id: UUID
+    environment: str
+    region: str | None
+    valid_time: datetime
+    known_at: datetime
+    attributes: dict[str, Any]
+    dependencies: list[UUID]
+    identity: Any | None
+    conflicts: dict[str, list[UUID]]
+    event_ids: list[UUID]
+
+
+class RemediationCreate(BaseModel):
+    project_id: UUID
+    title: str = Field(min_length=1, max_length=300)
+    strategy: str = Field(min_length=1, max_length=20000)
+    root_cause_confidence: float | None = Field(default=None, ge=0, le=1)
+    historical_success_rate: float | None = Field(default=None, ge=0, le=1)
+
+
+class RemediationResponse(BaseModel):
+    id: UUID
+    organization_id: UUID
+    project_id: UUID
+    title: str
+    strategy: str
+    root_cause_confidence: float | None
+    historical_success_rate: float | None
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssumptionCreate(BaseModel):
+    component_id: UUID
+    environment: str = Field(min_length=1, max_length=100)
+    region: str | None = Field(default=None, max_length=100)
+    precondition_key: str = Field(min_length=1, max_length=100)
+    origin: Literal["explicit", "implicit"]
+    predicate_target: Literal["attribute", "dependency"]
+    attribute_path: str | None = Field(default=None, max_length=300)
+    related_component_id: UUID | None = None
+    operator: Literal["equals", "not_equals", "in", "exists", "absent"]
+    expected: Any = None
+    freshness_ttl_seconds: int = Field(gt=0, le=31_536_000)
+    required: bool = True
+    evidence_ids: list[UUID] = Field(default_factory=list, max_length=50)
+    incident_ids: list[UUID] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def validate_predicate(self) -> "AssumptionCreate":
+        if not self.evidence_ids and not self.incident_ids:
+            raise ValueError("At least one source evidence or source incident is required")
+        if self.operator in {"exists", "absent"} and self.expected is not None:
+            raise ValueError("exists and absent predicates do not accept expected values")
+        if self.operator == "in" and (not isinstance(self.expected, list) or not self.expected):
+            raise ValueError("in predicates require a non-empty list")
+        if self.predicate_target == "attribute":
+            if not self.attribute_path or self.related_component_id:
+                raise ValueError("Attribute predicates require attribute_path and no related component")
+            if re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*", self.attribute_path) is None:
+                raise ValueError("attribute_path must be a dotted identifier path")
+            if self.operator in {"equals", "not_equals"} and not isinstance(
+                self.expected, (str, int, float, bool)
+            ):
+                raise ValueError("equals and not_equals require a JSON scalar expected value")
+            if self.operator == "in" and any(
+                not isinstance(value, (str, int, float, bool)) for value in self.expected
+            ):
+                raise ValueError("in predicates accept only JSON scalar values")
+        else:
+            if not self.related_component_id or self.attribute_path:
+                raise ValueError("Dependency predicates require related_component_id and no attribute_path")
+            if self.operator not in {"exists", "absent"}:
+                raise ValueError("Dependency predicates support exists and absent")
+        return self
+
+
+class AssumptionResponse(BaseModel):
+    id: UUID
+    organization_id: UUID
+    project_id: UUID
+    remediation_id: UUID
+    component_id: UUID
+    environment: str
+    region: str | None
+    precondition_key: str
+    origin: str
+    lifecycle_status: str
+    predicate_target: str
+    attribute_path: str | None
+    related_component_id: UUID | None
+    operator: str
+    expected: Any
+    freshness_ttl_seconds: int
+    required: bool
+    created_at: datetime
+    sources: list[dict[str, Any]] = Field(default_factory=list)
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssumptionLifecycleResponse(BaseModel):
+    id: UUID
+    from_status: str | None
+    to_status: str
+    actor_user_id: UUID | None
+    reason: str
+    recorded_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssumptionTransitionRequest(BaseModel):
+    to_status: Literal["evidence_linked", "corroborated", "accepted", "rejected"]
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class VerificationRequest(BaseModel):
+    remediation_id: UUID
+    component_id: UUID
+    environment: str = Field(min_length=1, max_length=100)
+    region: str | None = Field(default=None, max_length=100)
+    incident_id: UUID | None = None
+    valid_time: datetime | None = None
+    known_at: datetime | None = None
+
+    @field_validator("valid_time", "known_at")
+    @classmethod
+    def temporal_args_are_aware(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("Temporal query values must include a timezone")
+        return value
+
+
+class VerificationResponse(BaseModel):
+    id: UUID
+    actor_user_id: UUID | None
+    verdict: Literal["APPLICABLE", "CONTRADICTED", "REQUIRES_REVALIDATION"]
+    remediation_id: UUID
+    component_id: UUID
+    environment: str
+    region: str | None
+    evaluated_at: datetime
+    policy_version: str
+    explanation: dict[str, Any]

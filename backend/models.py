@@ -1,7 +1,21 @@
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -72,7 +86,14 @@ class Component(Base):
 
 class EvidenceRecord(Base):
     __tablename__ = "evidence_records"
-    __table_args__ = (Index("ix_evidence_org_observed", "organization_id", "observed_at"),)
+    __table_args__ = (
+        Index("ix_evidence_org_observed", "organization_id", "observed_at"),
+        Index("ix_evidence_scoped_observed", "organization_id", "component_id", "environment", "region", "observed_at"),
+        CheckConstraint("authority IN ('authoritative','corroborated','unverified','synthetic')", name="ck_evidence_authority"),
+        CheckConstraint("source_kind IN ('provider','human','llm','synthetic')", name="ck_evidence_source_kind"),
+        CheckConstraint("authority != 'authoritative' OR (source_kind = 'provider' AND verified_at IS NOT NULL)", name="ck_authoritative_evidence_provenance"),
+        CheckConstraint("confidence IS NULL OR (confidence >= 0 AND confidence <= 1)", name="ck_evidence_confidence_range"),
+    )
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
     incident_id: Mapped[UUID | None] = mapped_column(ForeignKey("incidents.id", ondelete="SET NULL"), index=True)
@@ -82,6 +103,140 @@ class EvidenceRecord(Base):
     evidence_type: Mapped[str] = mapped_column(String(100), nullable=False)
     payload: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     authority: Mapped[str] = mapped_column(String(30), nullable=False, default="unverified")
+    source_kind: Mapped[str] = mapped_column(String(30), nullable=False, default="human")
+    environment: Mapped[str | None] = mapped_column(String(100))
+    region: Mapped[str | None] = mapped_column(String(100))
+    source_metadata: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    confidence: Mapped[float | None] = mapped_column(Float)
     content_hash: Mapped[str | None] = mapped_column(String(64))
+
+
+class ArchitectureEvent(Base):
+    __tablename__ = "architecture_events"
+    __table_args__ = (
+        Index("ix_arch_events_scope_valid", "organization_id", "component_id", "environment", "region", "valid_from", "sequence_no"),
+        Index("ix_arch_events_scope_recorded", "organization_id", "component_id", "environment", "region", "recorded_at"),
+        CheckConstraint(
+            "event_kind IN ('attribute_set','attribute_removed','dependency_added','dependency_removed','identity_changed')",
+            name="ck_arch_event_kind",
+        ),
+        CheckConstraint(
+            "(event_kind IN ('attribute_set','attribute_removed') AND attribute_path IS NOT NULL) OR "
+            "(event_kind IN ('dependency_added','dependency_removed') AND related_component_id IS NOT NULL) OR "
+            "(event_kind = 'identity_changed' AND identity_value IS NOT NULL)",
+            name="ck_arch_event_payload_shape",
+        ),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    component_id: Mapped[UUID] = mapped_column(ForeignKey("components.id", ondelete="RESTRICT"), nullable=False)
+    environment: Mapped[str] = mapped_column(String(100), nullable=False)
+    region: Mapped[str | None] = mapped_column(String(100))
+    event_kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    attribute_path: Mapped[str | None] = mapped_column(String(300))
+    value: Mapped[dict | list | str | int | float | bool | None] = mapped_column(JSONB)
+    related_component_id: Mapped[UUID | None] = mapped_column(ForeignKey("components.id", ondelete="RESTRICT"))
+    identity_value: Mapped[str | None] = mapped_column(String(300))
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)
+    sequence_no: Mapped[int] = mapped_column(BigInteger, Identity(), nullable=False, unique=True)
+    supersedes_event_id: Mapped[UUID | None] = mapped_column(ForeignKey("architecture_events.id", ondelete="RESTRICT"))
+    evidence_id: Mapped[UUID] = mapped_column(ForeignKey("evidence_records.id", ondelete="RESTRICT"), nullable=False)
+    actor_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    note: Mapped[str | None] = mapped_column(Text)
+
+
+class Remediation(Base):
+    __tablename__ = "remediations"
+    __table_args__ = (Index("ix_remediations_org_project", "organization_id", "project_id"),)
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    strategy: Mapped[str] = mapped_column(Text, nullable=False)
+    root_cause_confidence: Mapped[float | None] = mapped_column(Float)
+    historical_success_rate: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)
+
+
+class OperationalAssumption(Base):
+    __tablename__ = "operational_assumptions"
+    __table_args__ = (
+        Index("ix_assumptions_remediation_component", "remediation_id", "component_id"),
+        CheckConstraint("origin IN ('explicit','implicit')", name="ck_assumption_origin"),
+        CheckConstraint("lifecycle_status IN ('candidate','evidence_linked','corroborated','accepted','rejected')", name="ck_assumption_lifecycle"),
+        CheckConstraint("predicate_target IN ('attribute','dependency')", name="ck_assumption_target"),
+        CheckConstraint("operator IN ('equals','not_equals','in','exists','absent')", name="ck_assumption_operator"),
+        CheckConstraint("freshness_ttl_seconds > 0", name="ck_assumption_ttl_positive"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    remediation_id: Mapped[UUID] = mapped_column(ForeignKey("remediations.id", ondelete="CASCADE"), nullable=False)
+    component_id: Mapped[UUID] = mapped_column(ForeignKey("components.id", ondelete="RESTRICT"), nullable=False)
+    environment: Mapped[str] = mapped_column(String(100), nullable=False)
+    region: Mapped[str | None] = mapped_column(String(100))
+    precondition_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    origin: Mapped[str] = mapped_column(String(20), nullable=False)
+    lifecycle_status: Mapped[str] = mapped_column(String(30), nullable=False, default="candidate")
+    predicate_target: Mapped[str] = mapped_column(String(20), nullable=False)
+    attribute_path: Mapped[str | None] = mapped_column(String(300))
+    related_component_id: Mapped[UUID | None] = mapped_column(ForeignKey("components.id", ondelete="RESTRICT"))
+    operator: Mapped[str] = mapped_column(String(20), nullable=False)
+    expected: Mapped[dict | list | str | int | float | bool | None] = mapped_column(JSONB)
+    freshness_ttl_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    required: Mapped[bool] = mapped_column(nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)
+
+
+class AssumptionSource(Base):
+    __tablename__ = "assumption_sources"
+    __table_args__ = (
+        CheckConstraint("evidence_id IS NOT NULL OR incident_id IS NOT NULL", name="ck_assumption_source_has_ref"),
+        UniqueConstraint("assumption_id", "evidence_id", name="uq_assumption_source_evidence"),
+        UniqueConstraint("assumption_id", "incident_id", name="uq_assumption_source_incident"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    assumption_id: Mapped[UUID] = mapped_column(ForeignKey("operational_assumptions.id", ondelete="CASCADE"), nullable=False)
+    evidence_id: Mapped[UUID | None] = mapped_column(ForeignKey("evidence_records.id", ondelete="RESTRICT"))
+    incident_id: Mapped[UUID | None] = mapped_column(ForeignKey("incidents.id", ondelete="RESTRICT"))
+    source_ref: Mapped[str] = mapped_column(String(500), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)
+
+
+class AssumptionLifecycleEvent(Base):
+    __tablename__ = "assumption_lifecycle_events"
+    __table_args__ = (Index("ix_assumption_lifecycle_history", "assumption_id", "recorded_at"),)
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    assumption_id: Mapped[UUID] = mapped_column(ForeignKey("operational_assumptions.id", ondelete="RESTRICT"), nullable=False)
+    from_status: Mapped[str | None] = mapped_column(String(30))
+    to_status: Mapped[str] = mapped_column(String(30), nullable=False)
+    actor_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)
+
+
+class VerificationResult(Base):
+    __tablename__ = "verification_results"
+    __table_args__ = (
+        CheckConstraint("verdict IN ('APPLICABLE','CONTRADICTED','REQUIRES_REVALIDATION')", name="ck_verification_verdict"),
+        Index("ix_verification_org_evaluated", "organization_id", "evaluated_at"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    remediation_id: Mapped[UUID] = mapped_column(ForeignKey("remediations.id", ondelete="RESTRICT"), nullable=False)
+    component_id: Mapped[UUID] = mapped_column(ForeignKey("components.id", ondelete="RESTRICT"), nullable=False)
+    incident_id: Mapped[UUID | None] = mapped_column(ForeignKey("incidents.id", ondelete="SET NULL"))
+    actor_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    environment: Mapped[str] = mapped_column(String(100), nullable=False)
+    region: Mapped[str | None] = mapped_column(String(100))
+    verdict: Mapped[str] = mapped_column(String(30), nullable=False)
+    explanation: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    policy_version: Mapped[str] = mapped_column(String(50), nullable=False)
+    evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

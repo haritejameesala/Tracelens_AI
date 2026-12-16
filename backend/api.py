@@ -1,13 +1,34 @@
 from datetime import datetime, timezone
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
-from backend.models import Component, EvidenceRecord, Incident, Organization, Project, User
+from backend.models import (
+    ArchitectureEvent,
+    AssumptionLifecycleEvent,
+    AssumptionSource,
+    Component,
+    EvidenceRecord,
+    Incident,
+    OperationalAssumption,
+    Organization,
+    Project,
+    Remediation,
+    User,
+    VerificationResult,
+)
 from backend.schemas import (
+    ArchitectureEventCreate,
+    ArchitectureEventResponse,
+    ArchitectureStateResponse,
+    AssumptionCreate,
+    AssumptionLifecycleResponse,
+    AssumptionResponse,
+    AssumptionTransitionRequest,
     ComponentCreate,
     ComponentResponse,
     EvidenceCreate,
@@ -19,11 +40,43 @@ from backend.schemas import (
     ProjectCreate,
     ProjectResponse,
     RegisterRequest,
+    RemediationCreate,
+    RemediationResponse,
     TokenResponse,
+    VerificationRequest,
+    VerificationResponse,
 )
 from backend.security import current_user, hash_password, issue_token, verify_password
+from backend.services.architecture import (
+    REMOVED,
+    ArchitectureScope,
+    append_event,
+    current_state,
+    state_at,
+)
+from backend.services.assumptions import (
+    create_assumption,
+    create_remediation,
+    transition_assumption,
+)
+from backend.services.evidence import record_untrusted_evidence
+from backend.services.verifier import verify_remediation
 
 router = APIRouter(prefix="/api/v1")
+
+
+def _assumption_response(db: Session, assumption: OperationalAssumption) -> AssumptionResponse:
+    response = AssumptionResponse.model_validate(assumption)
+    sources = list(db.scalars(select(AssumptionSource).where(
+        AssumptionSource.assumption_id == assumption.id,
+        AssumptionSource.organization_id == assumption.organization_id,
+    ).order_by(AssumptionSource.recorded_at, AssumptionSource.id)))
+    return response.model_copy(update={"sources": [
+        {"id": str(source.id), "evidence_id": str(source.evidence_id) if source.evidence_id else None,
+         "incident_id": str(source.incident_id) if source.incident_id else None,
+         "source_ref": source.source_ref, "recorded_at": source.recorded_at}
+        for source in sources
+    ]})
 
 
 @router.get("/organizations/me", response_model=OrganizationResponse, tags=["organizations"])
@@ -138,8 +191,13 @@ def create_evidence(payload: EvidenceCreate, user: User = Depends(current_user),
     if payload.component_id and db.scalar(select(Component.id).where(
             Component.id == payload.component_id, Component.organization_id == user.organization_id)) is None:
         raise HTTPException(status_code=404, detail="Component not found")
-    record = EvidenceRecord(organization_id=user.organization_id, **payload.model_dump())
-    db.add(record)
+    record = record_untrusted_evidence(
+        db, organization_id=user.organization_id,
+        component_id=payload.component_id, provider=payload.provider,
+        source_ref=payload.source_ref, evidence_type=payload.evidence_type,
+        payload=payload.payload, observed_at=payload.observed_at,
+        authority=payload.authority, environment=payload.environment, region=payload.region,
+    )
     db.commit()
     db.refresh(record)
     return record
@@ -149,3 +207,188 @@ def create_evidence(payload: EvidenceCreate, user: User = Depends(current_user),
 def list_evidence(user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[EvidenceRecord]:
     return list(db.scalars(select(EvidenceRecord).where(EvidenceRecord.organization_id == user.organization_id)
                            .order_by(EvidenceRecord.observed_at.desc()).limit(200)))
+
+
+@router.post("/architecture/events", response_model=ArchitectureEventResponse,
+             status_code=201, tags=["architecture"])
+def create_architecture_event(payload: ArchitectureEventCreate,
+                              user: User = Depends(current_user),
+                              db: Session = Depends(get_db)) -> ArchitectureEvent:
+    event = append_event(
+        db, organization_id=user.organization_id, project_id=payload.project_id,
+        component_id=payload.component_id,
+        scope=ArchitectureScope(payload.environment, payload.region),
+        event_kind=payload.event_kind, valid_from=payload.valid_from,
+        evidence_id=payload.evidence_id, actor_user_id=user.id,
+        attribute_path=payload.attribute_path, value=payload.value,
+        related_component_id=payload.related_component_id,
+        identity_value=payload.identity_value,
+        supersedes_event_id=payload.supersedes_event_id, note=payload.note,
+    )
+    db.commit()
+    db.refresh(event)
+    return event
+
+
+def _state_response(state) -> ArchitectureStateResponse:
+    return ArchitectureStateResponse(
+        component_id=state.component_id, environment=state.scope.environment,
+        region=state.scope.region, valid_time=state.valid_time, known_at=state.known_at,
+        attributes={key: item.value for key, item in state.attributes.items() if item.value is not REMOVED},
+        dependencies=[component_id for component_id, item in state.dependencies.items() if item.value is True],
+        identity=state.identity.value if state.identity else None,
+        conflicts=state.conflicts, event_ids=state.event_ids,
+    )
+
+
+@router.get("/architecture/components/{component_id}/state",
+            response_model=ArchitectureStateResponse, tags=["architecture"])
+def architecture_state(
+    component_id: UUID,
+    environment: str = Query(min_length=1, max_length=100),
+    region: str | None = None,
+    valid_time: datetime | None = None,
+    known_at: datetime | None = None,
+    user: User = Depends(current_user), db: Session = Depends(get_db),
+) -> ArchitectureStateResponse:
+    scope = ArchitectureScope(environment=environment, region=region)
+    if any(value is not None and (value.tzinfo is None or value.utcoffset() is None)
+           for value in (valid_time, known_at)):
+        raise HTTPException(status_code=422, detail="Architecture query times must include a timezone")
+    if valid_time is None and known_at is None:
+        result = current_state(db, organization_id=user.organization_id,
+                               component_id=component_id, scope=scope)
+    else:
+        now = db.scalar(select(func.clock_timestamp())) or datetime.now(timezone.utc)
+        result = state_at(db, organization_id=user.organization_id,
+                          component_id=component_id, scope=scope,
+                          valid_time=valid_time or now, known_at=known_at or now)
+    return _state_response(result)
+
+
+@router.get("/architecture/components/{component_id}/events",
+            response_model=list[ArchitectureEventResponse], tags=["architecture"])
+def list_architecture_events(
+    component_id: UUID, environment: str = Query(min_length=1, max_length=100),
+    region: str | None = None, user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> list[ArchitectureEvent]:
+    component = db.scalar(select(Component).where(
+        Component.id == component_id, Component.organization_id == user.organization_id
+    ))
+    if component is None:
+        raise HTTPException(status_code=404, detail="Component not found")
+    query = select(ArchitectureEvent).where(
+        ArchitectureEvent.organization_id == user.organization_id,
+        ArchitectureEvent.component_id == component_id,
+        ArchitectureEvent.environment == environment,
+        ArchitectureEvent.region.is_(None) if region is None else ArchitectureEvent.region == region,
+    ).order_by(ArchitectureEvent.valid_from, ArchitectureEvent.sequence_no)
+    return list(db.scalars(query))
+
+
+@router.post("/remediations", response_model=RemediationResponse,
+             status_code=201, tags=["remediations"])
+def create_remediation_api(payload: RemediationCreate,
+                           user: User = Depends(current_user),
+                           db: Session = Depends(get_db)) -> Remediation:
+    remediation = create_remediation(
+        db, organization_id=user.organization_id, project_id=payload.project_id,
+        title=payload.title, strategy=payload.strategy,
+        root_cause_confidence=payload.root_cause_confidence,
+        historical_success_rate=payload.historical_success_rate,
+    )
+    db.commit()
+    db.refresh(remediation)
+    return remediation
+
+
+@router.post("/remediations/{remediation_id}/preconditions",
+             response_model=AssumptionResponse, status_code=201, tags=["remediations"])
+def create_precondition(remediation_id: UUID, payload: AssumptionCreate,
+                         user: User = Depends(current_user),
+                         db: Session = Depends(get_db)) -> AssumptionResponse:
+    assumption = create_assumption(
+        db, organization_id=user.organization_id, actor=user,
+        remediation_id=remediation_id, **payload.model_dump(),
+    )
+    db.commit()
+    db.refresh(assumption)
+    return _assumption_response(db, assumption)
+
+
+@router.get("/remediations/{remediation_id}/preconditions",
+            response_model=list[AssumptionResponse], tags=["remediations"])
+def list_preconditions(remediation_id: UUID, component_id: UUID,
+                       user: User = Depends(current_user),
+                       db: Session = Depends(get_db)) -> list[AssumptionResponse]:
+    remediation = db.scalar(select(Remediation.id).where(
+        Remediation.id == remediation_id, Remediation.organization_id == user.organization_id
+    ))
+    if remediation is None:
+        raise HTTPException(status_code=404, detail="Remediation not found")
+    assumptions = list(db.scalars(select(OperationalAssumption).where(
+        OperationalAssumption.organization_id == user.organization_id,
+        OperationalAssumption.remediation_id == remediation_id,
+        OperationalAssumption.component_id == component_id,
+    ).order_by(OperationalAssumption.created_at, OperationalAssumption.id)))
+    return [_assumption_response(db, assumption) for assumption in assumptions]
+
+
+@router.post("/assumptions/{assumption_id}/lifecycle",
+             response_model=AssumptionResponse, tags=["assumptions"])
+def transition_precondition(assumption_id: UUID, payload: AssumptionTransitionRequest,
+                            user: User = Depends(current_user),
+                            db: Session = Depends(get_db)) -> AssumptionResponse:
+    assumption = transition_assumption(
+        db, organization_id=user.organization_id, assumption_id=assumption_id,
+        actor=user, to_status=payload.to_status, reason=payload.reason,
+    )
+    db.commit()
+    db.refresh(assumption)
+    return _assumption_response(db, assumption)
+
+
+@router.get("/assumptions/{assumption_id}/lifecycle",
+            response_model=list[AssumptionLifecycleResponse], tags=["assumptions"])
+def assumption_lifecycle(assumption_id: UUID, user: User = Depends(current_user),
+                         db: Session = Depends(get_db)) -> list[AssumptionLifecycleEvent]:
+    assumption = db.scalar(select(OperationalAssumption.id).where(
+        OperationalAssumption.id == assumption_id,
+        OperationalAssumption.organization_id == user.organization_id,
+    ))
+    if assumption is None:
+        raise HTTPException(status_code=404, detail="Assumption not found")
+    return list(db.scalars(select(AssumptionLifecycleEvent).where(
+        AssumptionLifecycleEvent.assumption_id == assumption_id,
+        AssumptionLifecycleEvent.organization_id == user.organization_id,
+    ).order_by(AssumptionLifecycleEvent.recorded_at, AssumptionLifecycleEvent.id)))
+
+
+@router.post("/verification", response_model=VerificationResponse,
+             status_code=201, tags=["verification"])
+def verify_api(payload: VerificationRequest, user: User = Depends(current_user),
+               db: Session = Depends(get_db)) -> VerificationResult:
+    result = verify_remediation(
+        db, organization_id=user.organization_id, actor=user,
+        remediation_id=payload.remediation_id, component_id=payload.component_id,
+        environment=payload.environment, region=payload.region,
+        incident_id=payload.incident_id, valid_time=payload.valid_time,
+        known_at=payload.known_at,
+    )
+    db.commit()
+    db.refresh(result)
+    return result
+
+
+@router.get("/verification/{verification_id}", response_model=VerificationResponse,
+            tags=["verification"])
+def get_verification(verification_id: UUID, user: User = Depends(current_user),
+                     db: Session = Depends(get_db)) -> VerificationResult:
+    result = db.scalar(select(VerificationResult).where(
+        VerificationResult.id == verification_id,
+        VerificationResult.organization_id == user.organization_id,
+    ))
+    if result is None:
+        raise HTTPException(status_code=404, detail="Verification result not found")
+    return result
