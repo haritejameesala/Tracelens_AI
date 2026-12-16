@@ -56,6 +56,35 @@ export interface Verification {
   }
 }
 
+export interface Investigation {
+  id: string
+  project_id: string
+  incident_id: string
+  component_id: string
+  status: string
+  report: {
+    summary: string
+    ai_status: string
+    memory_status: string
+    hypotheses: Array<{ title: string; rationale: string; evidence_ids: string[] }>
+    recommended_checks: string[]
+    remediations: Array<{ id: string; title: string; strategy: string }>
+    verification: Array<{ verification_id: string; remediation_id: string; verdict: Verification['verdict']; explanation: Record<string, unknown> }>
+    timeline: Array<{ type: string; at: string; description: string }>
+    provenance: { evidence_ids: string[]; architecture_event_ids: string[]; component_id: string; environment: string; region: string | null }
+  }
+  created_at: string
+}
+
+export interface ComponentTelemetry {
+  scope: { component_id: string; service_name: string; environment: string; region: string | null; start: string; end: string }
+  sources: {
+    prometheus: { status: string; metrics: Array<{ name: string; status?: string; result?: unknown[]; value?: number; unit?: string }>; errors?: string[] }
+    tempo: { status: string; traces: unknown[]; errors?: string[] }
+    loki: { status: string; streams: unknown[]; errors?: string[] }
+  }
+}
+
 interface TokenResponse {
   access_token: string
 }
@@ -125,4 +154,16 @@ export function verifyRemediation(
       region: component.region,
     }),
   })
+}
+
+export function investigateIncident(token: string, incidentId: string, component: ComponentRecord, query: string): Promise<Investigation> {
+  return apiRequest(`/api/v1/incidents/${incidentId}/investigations`, token, {
+    method: 'POST',
+    body: JSON.stringify({ component_id: component.id, environment: component.environment,
+      region: component.region, query }),
+  })
+}
+
+export function getComponentTelemetry(token: string, component: ComponentRecord): Promise<ComponentTelemetry> {
+  return apiRequest(`/api/v1/telemetry/components/${component.id}`, token)
 }

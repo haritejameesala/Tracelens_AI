@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,8 +11,17 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
     auth_secret: str = "local-development-secret-change-before-deploy-32chars"
     access_token_minutes: int = 30
+    groq_api_key: SecretStr | None = None
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    hindsight_api_key: SecretStr | None = None
+    hindsight_base_url: str = "https://api.hindsight.ai"
+    prometheus_url: str | None = None
+    tempo_url: str | None = None
+    loki_url: str | None = None
+    telemetry_auth_token: SecretStr | None = None
+    telemetry_mode: str = "synthetic"
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     @model_validator(mode="after")
     def require_production_secret(self) -> "Settings":
@@ -20,6 +29,10 @@ class Settings(BaseSettings):
             len(self.auth_secret) < 32 or self.auth_secret.startswith("local-development")
         ):
             raise ValueError("AUTH_SECRET must be a unique secret of at least 32 characters in production")
+        if self.app_env == "production" and self.telemetry_mode == "synthetic":
+            raise ValueError("TELEMETRY_MODE must use providers in production")
+        if self.telemetry_mode not in {"synthetic", "providers"}:
+            raise ValueError("TELEMETRY_MODE must be synthetic or providers")
         return self
 
     @property

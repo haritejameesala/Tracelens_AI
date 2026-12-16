@@ -250,3 +250,21 @@ class VerificationResult(Base):
     explanation: Mapped[dict] = mapped_column(JSONB, nullable=False)
     policy_version: Mapped[str] = mapped_column(String(50), nullable=False)
     evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class InvestigationRun(Base):
+    """Tenant-scoped, auditable result of one incident investigation."""
+    __tablename__ = "investigation_runs"
+    __table_args__ = (
+        Index("ix_investigations_org_created", "organization_id", "created_at"),
+        CheckConstraint("status IN ('completed','failed')", name="ck_investigation_status"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    incident_id: Mapped[UUID] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False)
+    component_id: Mapped[UUID] = mapped_column(ForeignKey("components.id", ondelete="CASCADE"), nullable=False)
+    actor_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="completed")
+    report: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)

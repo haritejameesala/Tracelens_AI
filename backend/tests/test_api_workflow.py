@@ -70,3 +70,9 @@ def test_authenticated_tenant_scoped_project_incident_evidence_workflow(postgres
         "project_id": project_id, "title": "cross-tenant attempt",
     })
     assert foreign_incident.status_code == 404
+    telemetry = client.get(f"/api/v1/telemetry/components/{component.json()['id']}", headers=headers)
+    assert telemetry.status_code == 200, telemetry.text
+    assert telemetry.json()["data_classification"] == "synthetic_fixture"
+    assert {source["status"] for source in telemetry.json()["sources"].values()} == {"synthetic"}
+    assert client.get(f"/api/v1/telemetry/components/{component.json()['id']}",
+                      headers=other_headers).status_code == 404

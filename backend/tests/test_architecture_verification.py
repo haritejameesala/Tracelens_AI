@@ -232,6 +232,22 @@ def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(post
     assert contradicted["explanation"]["violated_conditions"]
     assert all(item["evidence_refs"] for item in contradicted["explanation"]["evaluated_preconditions"]
                if item["state"] == "violated")
+    investigation_response = client.post(
+        f"/api/v1/incidents/{incident_ids[0]}/investigations", headers=headers,
+        json={"component_id": orders, "environment": scope[0], "region": scope[1],
+              "query": "connection pool"},
+    )
+    assert investigation_response.status_code == 201, investigation_response.text
+    investigation = investigation_response.json()
+    assert investigation["status"] == "completed"
+    assert investigation["report"]["ai_status"] == "evidence_only"
+    assert investigation["report"]["verification"][0]["verdict"] == "CONTRADICTED"
+    assert migration_mode["id"] in investigation["report"]["provenance"]["architecture_event_ids"]
+    assert client.get(f"/api/v1/investigations/{investigation['id']}", headers=headers).json() == investigation
+    investigation_history = client.get(
+        f"/api/v1/incidents/{incident_ids[0]}/investigations", headers=headers)
+    assert investigation_history.status_code == 200
+    assert investigation_history.json()[0]["id"] == investigation["id"]
     still_works = _verify(client, headers, remediation_id, legacy)
     assert still_works["verdict"] == "APPLICABLE"
     assert still_works["explanation"]["scope"]["component_id"] == legacy
@@ -295,6 +311,8 @@ def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(post
     )
     assert tenant_probe.status_code == 404
     assert client.get(f"/api/v1/verification/{before_migration['id']}",
+                      headers=other_headers).status_code == 404
+    assert client.get(f"/api/v1/investigations/{investigation['id']}",
                       headers=other_headers).status_code == 404
 
 

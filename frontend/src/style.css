@@ -533,6 +533,7 @@ h1, h2, h3, p { margin: 0; }
 .backend-incident-list { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 5px 15px; margin: -4px 0 0; padding: 0; list-style: none; }
 .backend-incident-list li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; color: #52525b; font-size: 9px; }
 .backend-incident-list li span { color: #a1a1aa; }
+.backend-incident-list li button { margin-left: auto; }
 .backend-retrieval { padding-top: 2px; }
 .backend-retrieval-form { align-items: end; justify-content: flex-start; margin-top: 8px; }
 .backend-retrieval-form label:first-child { width: 240px; }
@@ -541,6 +542,12 @@ h1, h2, h3, p { margin: 0; }
 .backend-remediation h4 { margin: 0 0 4px; font-size: 10px; }
 .backend-remediation p { margin: 0; color: #71717a; font-size: 9px; line-height: 1.5; }
 .backend-remediation>button { align-self: start; }
+.backend-investigation { display: block; }
+.backend-investigation ul,.backend-investigation ol { margin: 5px 0; padding-left: 18px; color: #52525b; font-size: 9px; }
+.backend-investigation li { margin: 5px 0; }
+.backend-workspace details { margin: 7px 0; color: #52525b; font-size: 9px; }
+.backend-workspace details summary { cursor: pointer; }
+.backend-workspace pre { max-height: 240px; overflow: auto; margin: 7px 0; padding: 9px; border-radius: 5px; color: #e4e4e7; background: #27272a; font: 8px/1.5 "Geist Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .backend-verification { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; padding-top: 7px; border-top: 1px solid #eee; color: #52525b; font-size: 9px; }
 .backend-verification strong { font-size: 9px; }
 .verdict-applicable strong { color: #047857; }

@@ -1,8 +1,8 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import {
   apiRequest, login, registerOrganization,
-  type ComponentRecord, type Incident, type Organization, type Project,
-  type Remediation, type Verification, searchRemediations, verifyRemediation,
+  type ComponentRecord, type ComponentTelemetry, type Incident, type Investigation, type Organization, type Project,
+  type Remediation, type Verification, getComponentTelemetry, investigateIncident, searchRemediations, verifyRemediation,
 } from '@/lib/api'
 
 interface SessionData {
@@ -33,6 +33,8 @@ export function BackendWorkspace() {
   const [query, setQuery] = useState('connection pool')
   const [remediations, setRemediations] = useState<Remediation[]>([])
   const [verifications, setVerifications] = useState<Record<string, Verification>>({})
+  const [investigation, setInvestigation] = useState<Investigation | null>(null)
+  const [telemetry, setTelemetry] = useState<ComponentTelemetry | null>(null)
   const [registerMode, setRegisterMode] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -171,6 +173,26 @@ export function BackendWorkspace() {
     } finally { setBusy(false) }
   }
 
+  async function startInvestigation(incident: Incident) {
+    if (!session || !activeComponent) return
+    setBusy(true); setError(''); setInvestigation(null)
+    try {
+      const result = await investigateIncident(session.token, incident.id, activeComponent, query)
+      setInvestigation(result)
+      setNotice(`Investigation completed for ${incident.title}.`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Investigation failed.')
+    } finally { setBusy(false) }
+  }
+
+  async function loadTelemetry() {
+    if (!session || !activeComponent) return
+    setBusy(true); setError('')
+    try { setTelemetry(await getComponentTelemetry(session.token, activeComponent)) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Telemetry query failed.') }
+    finally { setBusy(false) }
+  }
+
   return (
     <section className="backend-workspace" aria-labelledby="backend-workspace-title">
       <header className="backend-workspace-header">
@@ -220,8 +242,31 @@ export function BackendWorkspace() {
               </form>
             </div>
             {!!projectIncidents.length && <ul className="backend-incident-list">{projectIncidents.slice(0, 5).map((incident) => (
-              <li key={incident.id}><b>{incident.title}</b><span>{incident.status} · {new Date(incident.occurred_at).toLocaleString()}</span></li>
+              <li key={incident.id}><b>{incident.title}</b><span>{incident.status} · {new Date(incident.occurred_at).toLocaleString()}</span>
+                <button disabled={busy || !activeComponent} onClick={() => startInvestigation(incident)}>Investigate</button></li>
             ))}</ul>}
+            {investigation && <article className="backend-remediation backend-investigation" aria-live="polite">
+              <div><h3>Investigation report</h3><p>{investigation.report.summary}</p>
+                <small>AI: {investigation.report.ai_status} · Experience memory: {investigation.report.memory_status}</small>
+                <h4>Hypotheses</h4>{investigation.report.hypotheses.length ? <ul>{investigation.report.hypotheses.map((hypothesis, index) => <li key={`${hypothesis.title}-${index}`}><b>{hypothesis.title}</b><p>{hypothesis.rationale}</p><small>Evidence: {hypothesis.evidence_ids.join(', ') || 'none cited'}</small></li>)}</ul> : <p>No evidence-backed hypotheses were generated.</p>}
+                <h4>Historical remediation verification</h4>{investigation.report.verification.length ? <ul>{investigation.report.verification.map((item) => <li key={item.verification_id}><b>{item.verdict.replaceAll('_', ' ')}</b> · {investigation.report.remediations.find((remediation) => remediation.id === item.remediation_id)?.title}</li>)}</ul> : <p>No scoped historical remediation matched this incident.</p>}
+                <details><summary>Investigation timeline and provenance</summary><ol>{investigation.report.timeline.map((entry, index) => <li key={`${entry.type}-${index}`}><b>{entry.type}</b> · {new Date(entry.at).toLocaleString()} · {entry.description}</li>)}</ol><p>Evidence: {investigation.report.provenance.evidence_ids.join(', ') || 'none'}<br />Architecture events: {investigation.report.provenance.architecture_event_ids.join(', ') || 'none'}</p></details>
+              </div>
+            </article>}
+            <div className="backend-retrieval">
+              <div className="backend-control-row"><div><h3>Telemetry explorer</h3><p>Provider queries are scoped by organization, service, environment, and region.</p></div>
+                <button disabled={busy || !activeComponent} onClick={loadTelemetry}>Refresh telemetry</button></div>
+              {telemetry && <div aria-live="polite"><p>{telemetry.scope.service_name} · {new Date(telemetry.scope.start).toLocaleString()} – {new Date(telemetry.scope.end).toLocaleString()}</p>
+                {Object.entries(telemetry.sources).map(([provider, source]) => <details key={provider} open>
+                  <summary>{provider} · {'status' in source ? source.status : 'unknown'}</summary>
+                  {provider === 'prometheus' && <p>{(source as ComponentTelemetry['sources']['prometheus']).metrics.length} metric series returned</p>}
+                  {provider === 'tempo' && <p>{(source as ComponentTelemetry['sources']['tempo']).traces.length} traces returned</p>}
+                  {provider === 'loki' && <p>{(source as ComponentTelemetry['sources']['loki']).streams.length} log streams returned</p>}
+                  {'errors' in source && source.errors?.length ? <p role="alert">Provider unavailable: {source.errors.join(', ')}</p> : null}
+                  <pre>{JSON.stringify(source, null, 2)}</pre>
+                </details>)}
+              </div>}
+            </div>
             <div className="backend-retrieval">
               <h3>Historical remediation check</h3>
               {!projectComponents.length ? <p>Add architecture components through the API to evaluate service-scoped history.</p> : <form className="backend-retrieval-form" onSubmit={retrieveRemediations}>

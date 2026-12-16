@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -14,6 +15,7 @@ from backend.models import (
     Component,
     EvidenceRecord,
     Incident,
+    InvestigationRun,
     OperationalAssumption,
     Organization,
     Project,
@@ -35,6 +37,8 @@ from backend.schemas import (
     EvidenceResponse,
     IncidentCreate,
     IncidentResponse,
+    InvestigationCreate,
+    InvestigationResponse,
     LoginRequest,
     OrganizationResponse,
     ProjectCreate,
@@ -60,9 +64,12 @@ from backend.services.assumptions import (
     transition_assumption,
 )
 from backend.services.evidence import record_untrusted_evidence
+from backend.services.investigation import run_investigation
+from backend.services.telemetry import query_component_telemetry
 from backend.services.verifier import verify_remediation
 
 router = APIRouter(prefix="/api/v1")
+logger = logging.getLogger(__name__)
 
 
 def _assumption_response(db: Session, assumption: OperationalAssumption) -> AssumptionResponse:
@@ -443,3 +450,95 @@ def get_verification(verification_id: UUID, user: User = Depends(current_user),
     if result is None:
         raise HTTPException(status_code=404, detail="Verification result not found")
     return result
+
+
+@router.post("/incidents/{incident_id}/investigations", response_model=InvestigationResponse,
+             status_code=201, tags=["investigations"])
+def investigate_incident(incident_id: UUID, payload: InvestigationCreate,
+                         user: User = Depends(current_user),
+                         db: Session = Depends(get_db)) -> InvestigationRun:
+    incident = db.scalar(select(Incident).where(
+        Incident.id == incident_id, Incident.organization_id == user.organization_id,
+    ))
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    component = db.scalar(select(Component.id).where(
+        Component.id == payload.component_id,
+        Component.organization_id == user.organization_id,
+        Component.project_id == incident.project_id,
+    ))
+    if component is None:
+        raise HTTPException(status_code=404, detail="Component not found")
+    try:
+        report = run_investigation(
+            db=db, organization_id=user.organization_id, actor=user,
+            incident_id=incident_id, component_id=payload.component_id,
+            environment=payload.environment, region=payload.region, query=payload.query,
+        )
+        run = InvestigationRun(
+            organization_id=user.organization_id, project_id=incident.project_id,
+            incident_id=incident_id, component_id=payload.component_id,
+            actor_user_id=user.id, status="completed", report=report,
+        )
+        db.add(run)
+        db.commit()
+        db.refresh(run)
+        return run
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Incident investigation failed", extra={
+            "organization_id": str(user.organization_id), "incident_id": str(incident_id),
+            "component_id": str(payload.component_id),
+        })
+        raise HTTPException(status_code=503, detail="Investigation could not be completed") from exc
+
+
+@router.get("/incidents/{incident_id}/investigations", response_model=list[InvestigationResponse],
+            tags=["investigations"])
+def list_investigations(incident_id: UUID, user: User = Depends(current_user),
+                        db: Session = Depends(get_db)) -> list[InvestigationRun]:
+    if db.scalar(select(Incident.id).where(
+        Incident.id == incident_id, Incident.organization_id == user.organization_id,
+    )) is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    return list(db.scalars(select(InvestigationRun).where(
+        InvestigationRun.organization_id == user.organization_id,
+        InvestigationRun.incident_id == incident_id,
+    ).order_by(InvestigationRun.created_at.desc()).limit(50)))
+
+
+@router.get("/investigations/{investigation_id}", response_model=InvestigationResponse,
+            tags=["investigations"])
+def get_investigation(investigation_id: UUID, user: User = Depends(current_user),
+                      db: Session = Depends(get_db)) -> InvestigationRun:
+    run = db.scalar(select(InvestigationRun).where(
+        InvestigationRun.id == investigation_id,
+        InvestigationRun.organization_id == user.organization_id,
+    ))
+    if run is None:
+        raise HTTPException(status_code=404, detail="Investigation not found")
+    return run
+
+
+@router.get("/telemetry/components/{component_id}", tags=["telemetry"])
+def component_telemetry(
+    component_id: UUID,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    component = db.scalar(select(Component).where(
+        Component.id == component_id, Component.organization_id == user.organization_id,
+    ))
+    if component is None:
+        raise HTTPException(status_code=404, detail="Component not found")
+    try:
+        return query_component_telemetry(
+            organization_id=user.organization_id, component=component, start=start, end=end,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -327,3 +327,20 @@ class VerificationResponse(BaseModel):
     evaluated_at: datetime
     policy_version: str
     explanation: dict[str, Any]
+
+
+class InvestigationCreate(BaseModel):
+    component_id: UUID
+    environment: str = Field(min_length=1, max_length=100)
+    region: str | None = Field(default=None, max_length=100)
+    query: str = Field(default="", max_length=300)
+
+
+class InvestigationResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    incident_id: UUID
+    component_id: UUID
+    status: str
+    report: dict[str, Any]
+    created_at: datetime
