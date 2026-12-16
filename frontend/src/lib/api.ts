@@ -89,7 +89,8 @@ interface TokenResponse {
   access_token: string
 }
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '')
+const configuredApiBase = import.meta.env.VITE_API_BASE_URL
+const API_BASE = configuredApiBase === '__SAME_ORIGIN__' ? '' : (configuredApiBase || 'http://localhost:8000').replace(/\/$/, '')
 
 export async function apiRequest<T>(path: string, token?: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)

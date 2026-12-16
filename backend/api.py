@@ -195,7 +195,7 @@ def _retain_outcome(db: Session, record: IncidentOutcome) -> None:
                f"Root cause: {record.root_cause}. Remediation: {record.remediation}. "
                f"Outcome: {record.outcome}. Lessons: {record.lessons}")
     try:
-        record.memory_id = retain_outcome(record.organization_id, content)
+        record.memory_id = retain_outcome(record.organization_id, content, document_id=record.id)
         record.memory_status = "retained"
         record.memory_error = None
     except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as exc:  # provider failure is visible and retryable
@@ -321,6 +321,7 @@ def create_evidence(payload: EvidenceCreate, user: User = Depends(current_user),
         source_ref=payload.source_ref, evidence_type=payload.evidence_type,
         payload=payload.payload, observed_at=payload.observed_at,
         authority=payload.authority, environment=payload.environment, region=payload.region,
+        incident_id=payload.incident_id,
     )
     db.commit()
     db.refresh(record)

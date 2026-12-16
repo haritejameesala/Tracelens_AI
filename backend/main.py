@@ -18,6 +18,24 @@ app.add_middleware(
 )
 app.include_router(router)
 
+# Export server spans over standard OTLP/HTTP when configured. The app remains
+# runnable offline and does not fabricate exported telemetry when no collector exists.
+if settings.otel_exporter_otlp_endpoint:
+    from opentelemetry import trace
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    endpoint = settings.otel_exporter_otlp_endpoint.rstrip("/")
+    if not endpoint.endswith("/v1/traces"):
+        endpoint += "/v1/traces"
+    provider = TracerProvider(resource=Resource.create({"service.name": "tracelens-api"}))
+    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
+    trace.set_tracer_provider(provider)
+    FastAPIInstrumentor.instrument_app(app, excluded_urls="/api/v1/(health|ready)")
+
 
 @app.get("/api/v1/health", tags=["health"])
 def health() -> dict[str, str]:

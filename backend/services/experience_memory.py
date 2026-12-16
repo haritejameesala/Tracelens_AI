@@ -34,14 +34,16 @@ def _ensure_bank(client: httpx.Client, base: str, headers: dict[str, str], bank_
     response.raise_for_status()
 
 
-def retain_outcome(organization_id: UUID, text: str) -> str | None:
+def retain_outcome(organization_id: UUID, text: str, document_id: UUID | str | None = None) -> str | None:
     base, headers = _base_and_headers()
     bank_id = f"org-{organization_id}"
     with httpx.Client(timeout=8.0) as client:
         _ensure_bank(client, base, headers, bank_id)
         response = client.post(
             f"{base}/v1/default/banks/{bank_id}/memories", headers=headers,
-            json={"items": [{"content": text}]},
+            # Hindsight upserts by document_id, so an API retry never creates a
+            # second experience for the same engineer-confirmed outcome.
+            json={"items": [{"content": text, **({"document_id": str(document_id)} if document_id else {})}]},
         )
         response.raise_for_status()
         payload: Any = response.json()

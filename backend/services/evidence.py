@@ -94,11 +94,27 @@ def record_untrusted_evidence(
     environment: str | None = None,
     region: str | None = None,
     source_metadata: dict[str, Any] | None = None,
+    incident_id: UUID | None = None,
 ) -> EvidenceRecord:
     if authority not in {"unverified", "synthetic"}:
         raise HTTPException(status_code=422, detail="Client-submitted evidence cannot claim authority")
+    if incident_id:
+        incident = db.scalar(select(Incident).where(
+            Incident.id == incident_id, Incident.organization_id == organization_id
+        ))
+        if incident is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        if component_id:
+            component = db.scalar(select(Component).where(
+                Component.id == component_id, Component.organization_id == organization_id
+            ))
+            if component is None:
+                raise HTTPException(status_code=404, detail="Component not found")
+            if component.project_id != incident.project_id:
+                raise HTTPException(status_code=422, detail="Evidence incident and service must share a project")
     record = EvidenceRecord(
         organization_id=organization_id,
+        incident_id=incident_id,
         component_id=component_id,
         provider=provider,
         source_ref=source_ref,

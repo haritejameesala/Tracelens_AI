@@ -50,7 +50,21 @@ def test_authenticated_tenant_scoped_project_incident_evidence_workflow(postgres
     })
     assert evidence.status_code == 201, evidence.text
     assert evidence.json()["authority"] == "synthetic"
+    assert evidence.json()["incident_id"] == incident.json()["id"]
     assert client.get("/api/v1/evidence", headers=headers).json()[0]["id"] == evidence.json()["id"]
+
+    other_project = client.post("/api/v1/projects", headers=headers,
+                                json={"name": "Payments", "slug": "payments"}).json()
+    other_component = client.post("/api/v1/components", headers=headers, json={
+        "project_id": other_project["id"], "external_id": "svc:payments-api", "name": "payments-api",
+        "kind": "service", "environment": "test",
+    }).json()
+    mismatched_scope = client.post("/api/v1/evidence", headers=headers, json={
+        "incident_id": incident.json()["id"], "component_id": other_component["id"],
+        "provider": "fixture", "source_ref": "fixture://cross-project", "evidence_type": "claim",
+        "payload": {}, "observed_at": "2026-12-16T10:00:00Z", "authority": "unverified",
+    })
+    assert mismatched_scope.status_code == 422
 
     forged = client.post("/api/v1/evidence", headers=headers, json={
         "provider": "user", "source_ref": "user://claimed", "evidence_type": "claim",
@@ -101,7 +115,7 @@ def test_confirmed_resolution_is_durable_and_memory_retention_is_tenant_scoped(p
         "project_id": project["id"], "title": "Connection exhaustion"}).json()
     retained = []
     monkeypatch.setattr(backend.config, "get_settings", lambda: SimpleNamespace(hindsight_api_key=object()))
-    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content: retained.append((org_id, content)) or "memory-1")
+    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content, document_id=None: retained.append((org_id, content, document_id)) or "memory-1")
     response = client.post(f"/api/v1/incidents/{incident['id']}/resolve", headers=headers, json={
         "component_id": component["id"], "root_cause": "Pool exhaustion from excess direct connections",
         "remediation": "Set bounded connection pool and restart workers",
@@ -110,6 +124,7 @@ def test_confirmed_resolution_is_durable_and_memory_retention_is_tenant_scoped(p
     assert response.json()["memory_status"] == "retained"
     assert response.json()["memory_id"] == "memory-1"
     assert retained and "architecture assumptions" in retained[0][1]
+    assert str(retained[0][2]) == response.json()["id"]
     assert client.get("/api/v1/incidents", headers=headers).json()[0]["status"] == "resolved"
     assert client.get("/api/v1/outcomes", headers=headers).json()[0]["id"] == response.json()["id"]
     assert client.post(f"/api/v1/incidents/{incident['id']}/resolve", headers=headers, json={

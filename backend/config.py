@@ -4,6 +4,15 @@ from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def normalize_database_url(url: str) -> str:
+    """Pin Railway and local PostgreSQL URLs to the psycopg 3 dialect."""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url.removeprefix("postgres://")
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url.removeprefix("postgresql://")
+    return url
+
+
 class Settings(BaseSettings):
     app_name: str = "TraceLens 2.0"
     app_env: str = "development"
@@ -20,6 +29,7 @@ class Settings(BaseSettings):
     loki_url: str | None = None
     telemetry_auth_token: SecretStr | None = None
     telemetry_mode: str = "synthetic"
+    otel_exporter_otlp_endpoint: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 

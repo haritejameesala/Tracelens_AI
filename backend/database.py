@@ -3,7 +3,7 @@ from collections.abc import Generator
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from backend.config import get_settings
+from backend.config import get_settings, normalize_database_url
 
 
 class Base(DeclarativeBase):
@@ -11,7 +11,7 @@ class Base(DeclarativeBase):
 
 
 engine = create_engine(
-    get_settings().database_url,
+    normalize_database_url(get_settings().database_url),
     pool_pre_ping=True,
     connect_args={"connect_timeout": 5},
 )

@@ -4,13 +4,13 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from backend import models  # noqa: F401
-from backend.config import get_settings
+from backend.config import get_settings, normalize_database_url
 from backend.database import Base
 
 config = context.config
 if config.config_file_name:
     fileConfig(config.config_file_name)
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+config.set_main_option("sqlalchemy.url", normalize_database_url(get_settings().database_url))
 target_metadata = Base.metadata
 
 
