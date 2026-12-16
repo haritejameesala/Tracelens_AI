@@ -8,6 +8,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { BackendWorkspace } from '@/components/BackendWorkspace'
 import { AgentInvestigationFeed } from '@/components/sre/AgentInvestigationFeed'
 import { IncidentTopBar } from '@/components/sre/IncidentTopBar'
 import { RemediationCommsDrawer } from '@/components/sre/RemediationCommsDrawer'
@@ -109,6 +110,7 @@ function App() {
           <nav className="team-tabs" aria-label="Team views">
             {teamTabs.map((tab) => <button key={tab} className={`team-tab ${activeTab === tab ? 'selected' : ''}`} onClick={() => selectTeamTab(tab)}>{tab}{tab === 'Incidents' && <span className="tab-count">1</span>}</button>)}
           </nav>
+          <BackendWorkspace />
           <IncidentTopBar />
 
           <div className="alert-banners">

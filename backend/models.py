@@ -152,7 +152,17 @@ class ArchitectureEvent(Base):
 
 class Remediation(Base):
     __tablename__ = "remediations"
-    __table_args__ = (Index("ix_remediations_org_project", "organization_id", "project_id"),)
+    __table_args__ = (
+        Index("ix_remediations_org_project", "organization_id", "project_id"),
+        Index(
+            "ix_remediations_search",
+            text(
+                "to_tsvector('english'::regconfig, "
+                "(title::text || ' '::text) || strategy)"
+            ),
+            postgresql_using="gin",
+        ),
+    )
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)

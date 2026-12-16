@@ -183,6 +183,13 @@ def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(post
                                incident_ids, key="direct PostgreSQL dependency", target="dependency",
                                related_component_id=postgres, operator="exists", expected=None)
 
+    retrieved = client.get("/api/v1/remediations/search", headers=headers, params={
+        "project_id": project_id, "component_id": orders,
+        "environment": scope[0], "region": scope[1], "q": "connection pool",
+    })
+    assert retrieved.status_code == 200, retrieved.text
+    assert [item["id"] for item in retrieved.json()] == [remediation_id]
+
     before_migration = _verify(client, headers, remediation_id, legacy)
     assert before_migration["verdict"] == "APPLICABLE"
     assert before_migration["explanation"]["root_cause_confidence"] == 0.82
@@ -278,6 +285,10 @@ def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(post
     assert current.json()["attributes"]["database.connection_mode"] == "direct_postgres"
     assert rollback_mode["supersedes_event_id"] == migration_mode["id"]
     _other_org, other_headers, _other_project = _auth_and_project(client)
+    assert client.get("/api/v1/remediations/search", headers=other_headers, params={
+        "project_id": project_id, "component_id": orders,
+        "environment": scope[0], "region": scope[1], "q": "connection pool",
+    }).status_code == 404
     tenant_probe = client.get(
         f"/api/v1/architecture/components/{orders}/events", headers=other_headers,
         params={"environment": scope[0], "region": scope[1]},

@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, literal_column, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -246,7 +246,7 @@ def _state_response(state) -> ArchitectureStateResponse:
 def architecture_state(
     component_id: UUID,
     environment: str = Query(min_length=1, max_length=100),
-    region: str | None = None,
+    region: str | None = Query(default=None, max_length=100),
     valid_time: datetime | None = None,
     known_at: datetime | None = None,
     user: User = Depends(current_user), db: Session = Depends(get_db),
@@ -301,6 +301,57 @@ def create_remediation_api(payload: RemediationCreate,
     db.commit()
     db.refresh(remediation)
     return remediation
+
+
+@router.get("/remediations/search", response_model=list[RemediationResponse], tags=["remediations"])
+def search_remediations(
+    project_id: UUID,
+    component_id: UUID,
+    environment: str = Query(min_length=1, max_length=100),
+    region: str | None = Query(default=None, max_length=100),
+    q: str = Query(default="", max_length=300),
+    limit: int = Query(default=20, ge=1, le=100),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> list[Remediation]:
+    """Find historical strategies scoped to this tenant, project and service.
+
+    Search only proposes historical candidates; callers must run deterministic
+    verification before showing a strategy as applicable.
+    """
+    component = db.scalar(select(Component.id).where(
+        Component.id == component_id,
+        Component.project_id == project_id,
+        Component.organization_id == user.organization_id,
+    ))
+    if component is None:
+        raise HTTPException(status_code=404, detail="Component not found")
+
+    query = select(Remediation).where(
+        Remediation.organization_id == user.organization_id,
+        Remediation.project_id == project_id,
+        exists(select(OperationalAssumption.id).where(
+            OperationalAssumption.organization_id == user.organization_id,
+            OperationalAssumption.remediation_id == Remediation.id,
+            OperationalAssumption.component_id == component_id,
+            OperationalAssumption.environment == environment,
+            OperationalAssumption.region.is_(None) if region is None
+            else OperationalAssumption.region == region,
+        )),
+    )
+    search_text = q.strip()
+    if search_text:
+        document = func.to_tsvector(
+            literal_column("'english'::regconfig"),
+            Remediation.title + literal_column("' '") + Remediation.strategy,
+        )
+        terms = func.websearch_to_tsquery("english", search_text)
+        query = query.where(document.op("@@")(terms)).order_by(
+            func.ts_rank(document, terms).desc(), Remediation.created_at.desc()
+        )
+    else:
+        query = query.order_by(Remediation.created_at.desc())
+    return list(db.scalars(query.limit(limit)))
 
 
 @router.post("/remediations/{remediation_id}/preconditions",
