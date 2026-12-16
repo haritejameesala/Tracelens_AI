@@ -268,3 +268,28 @@ class InvestigationRun(Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="completed")
     report: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)
+
+
+class IncidentOutcome(Base):
+    """Confirmed incident learning, durably recorded before external memory retention."""
+    __tablename__ = "incident_outcomes"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "incident_id", name="uq_outcome_org_incident"),
+        Index("ix_outcomes_org_confirmed", "organization_id", "confirmed_at"),
+        CheckConstraint("memory_status IN ('pending','retained','not_configured','failed')", name="ck_outcome_memory_status"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    incident_id: Mapped[UUID] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False)
+    component_id: Mapped[UUID] = mapped_column(ForeignKey("components.id", ondelete="CASCADE"), nullable=False)
+    confirmed_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    root_cause: Mapped[str] = mapped_column(Text, nullable=False)
+    remediation: Mapped[str] = mapped_column(Text, nullable=False)
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)
+    lessons: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    memory_status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
+    memory_id: Mapped[str | None] = mapped_column(String(300))
+    memory_error: Mapped[str | None] = mapped_column(String(1000))
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)
+    memory_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

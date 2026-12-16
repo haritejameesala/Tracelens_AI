@@ -1,4 +1,8 @@
+from types import SimpleNamespace
 from uuid import uuid4
+
+import backend.config
+from backend import api as api_module
 
 
 def test_authenticated_tenant_scoped_project_incident_evidence_workflow(postgres_api) -> None:
@@ -18,6 +22,7 @@ def test_authenticated_tenant_scoped_project_incident_evidence_workflow(postgres
     assert login.status_code == 200
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     assert client.get("/api/v1/organizations/me", headers=headers).json()["id"] == organization["id"]
+    assert client.get("/api/v1/auth/me", headers=headers).json()["role"] == "admin"
 
     project = client.post("/api/v1/projects", headers=headers,
                           json={"name": "Orders", "slug": "orders"})
@@ -76,3 +81,43 @@ def test_authenticated_tenant_scoped_project_incident_evidence_workflow(postgres
     assert {source["status"] for source in telemetry.json()["sources"].values()} == {"synthetic"}
     assert client.get(f"/api/v1/telemetry/components/{component.json()['id']}",
                       headers=other_headers).status_code == 404
+
+
+def test_confirmed_resolution_is_durable_and_memory_retention_is_tenant_scoped(postgres_api, monkeypatch) -> None:
+    client, _ = postgres_api
+    slug = f"outcome-{uuid4().hex[:10]}"
+    email = f"sre-{uuid4().hex[:8]}@example.com"
+    client.post("/api/v1/auth/register", json={"organization_name": "Outcome workspace",
+        "organization_slug": slug, "email": email, "password": "a-long-test-password-123"})
+    token = client.post("/api/v1/auth/login", json={"organization_slug": slug,
+        "email": email, "password": "a-long-test-password-123"}).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    project = client.post("/api/v1/projects", headers=headers,
+                          json={"name": "Orders", "slug": "orders"}).json()
+    component = client.post("/api/v1/components", headers=headers, json={
+        "project_id": project["id"], "external_id": "orders-api", "name": "orders-api",
+        "kind": "service", "environment": "production"}).json()
+    incident = client.post("/api/v1/incidents", headers=headers, json={
+        "project_id": project["id"], "title": "Connection exhaustion"}).json()
+    retained = []
+    monkeypatch.setattr(backend.config, "get_settings", lambda: SimpleNamespace(hindsight_api_key=object()))
+    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content: retained.append((org_id, content)) or "memory-1")
+    response = client.post(f"/api/v1/incidents/{incident['id']}/resolve", headers=headers, json={
+        "component_id": component["id"], "root_cause": "Pool exhaustion from excess direct connections",
+        "remediation": "Set bounded connection pool and restart workers",
+        "outcome": "Connection count returned below limit", "lessons": "Check architecture assumptions after migrations"})
+    assert response.status_code == 201, response.text
+    assert response.json()["memory_status"] == "retained"
+    assert response.json()["memory_id"] == "memory-1"
+    assert retained and "architecture assumptions" in retained[0][1]
+    assert client.get("/api/v1/incidents", headers=headers).json()[0]["status"] == "resolved"
+    assert client.get("/api/v1/outcomes", headers=headers).json()[0]["id"] == response.json()["id"]
+    assert client.post(f"/api/v1/incidents/{incident['id']}/resolve", headers=headers, json={
+        "component_id": component["id"], "root_cause": "duplicate attempt", "remediation": "no-op",
+        "outcome": "no-op"}).status_code == 409
+    other_slug = f"other-{uuid4().hex[:10]}"
+    client.post("/api/v1/auth/register", json={"organization_name": "Other",
+        "organization_slug": other_slug, "email": "other@example.com", "password": "a-long-test-password-456"})
+    other_token = client.post("/api/v1/auth/login", json={"organization_slug": other_slug,
+        "email": "other@example.com", "password": "a-long-test-password-456"}).json()["access_token"]
+    assert client.get("/api/v1/outcomes", headers={"Authorization": f"Bearer {other_token}"}).json() == []

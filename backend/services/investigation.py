@@ -25,6 +25,7 @@ from backend.models import (
     VerificationResult,
 )
 from backend.services.architecture import ArchitectureScope, current_state
+from backend.services.experience_memory import recall_experiences, recall_local_experiences
 from backend.services.telemetry import query_component_telemetry
 from backend.services.verifier import verify_remediation
 
@@ -172,32 +173,17 @@ def _collect(state: InvestigationState) -> dict[str, Any]:
 
 def _recall_hindsight(state: InvestigationState) -> tuple[list[dict[str, Any]], str]:
     settings = get_settings()
+    db = state["db"]
+    local = recall_local_experiences(
+        db, state["organization_id"], state.get("query") or state["facts"]["incident"]["title"])
     if not settings.hindsight_api_key:
-        return [], "not_configured"
-    bank_id = "org-" + str(state["organization_id"])
+        return local, "local_only" if local else "not_configured"
     try:
-        response = httpx.post(
-            f"{settings.hindsight_base_url.rstrip('/')}/v1/default/banks/{bank_id}/memories/recall",
-            headers={"Authorization": f"Bearer {settings.hindsight_api_key.get_secret_value()}"},
-            json={"query": state.get("query") or state["facts"]["incident"]["title"]}, timeout=4.0,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict):
-            return [], "unavailable"
-        memories = payload.get("results", payload.get("memories", []))
-        if not isinstance(memories, list):
-            return [], "unavailable"
-        normalized = []
-        for memory in memories[:10]:
-            if isinstance(memory, dict):
-                normalized.append({"id": memory.get("id"),
-                                   "text": str(memory.get("text", memory.get("content", "")))[:2000]})
-            elif isinstance(memory, str):
-                normalized.append({"text": memory[:2000]})
-        return normalized, "connected"
-    except (httpx.HTTPError, ValueError, AttributeError):
-        return [], "unavailable"
+        memories = recall_experiences(
+            state["organization_id"], state.get("query") or state["facts"]["incident"]["title"])
+        return memories + local, "connected" if memories else "local_only" if local else "connected_empty"
+    except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
+        return local, "unavailable_local" if local else "unavailable"
 
 
 def _hypothesize(state: InvestigationState) -> dict[str, Any]:

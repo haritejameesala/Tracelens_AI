@@ -131,7 +131,14 @@ def _verify(client, headers, remediation_id, component_id, *, environment="produ
     return response.json()
 
 
-def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(postgres_api):
+def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(postgres_api, monkeypatch):
+    # Keep this deterministic integration test offline and independent from developer credentials.
+    from types import SimpleNamespace
+
+    import backend.services.investigation as investigation_service
+
+    monkeypatch.setattr(investigation_service, "get_settings", lambda: SimpleNamespace(
+        groq_api_key=None, hindsight_api_key=None))
     client, sessions = postgres_api
     org, headers, project_id = _auth_and_project(client)
     scope = ("production", "ap-south-1")

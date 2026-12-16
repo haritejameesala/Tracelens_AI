@@ -2,6 +2,7 @@ import logging
 from datetime import datetime, timezone
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import exists, func, literal_column, select
 from sqlalchemy.exc import IntegrityError
@@ -15,6 +16,7 @@ from backend.models import (
     Component,
     EvidenceRecord,
     Incident,
+    IncidentOutcome,
     InvestigationRun,
     OperationalAssumption,
     Organization,
@@ -36,6 +38,8 @@ from backend.schemas import (
     EvidenceCreate,
     EvidenceResponse,
     IncidentCreate,
+    IncidentOutcomeCreate,
+    IncidentOutcomeResponse,
     IncidentResponse,
     InvestigationCreate,
     InvestigationResponse,
@@ -64,6 +68,7 @@ from backend.services.assumptions import (
     transition_assumption,
 )
 from backend.services.evidence import record_untrusted_evidence
+from backend.services.experience_memory import retain_outcome
 from backend.services.investigation import run_investigation
 from backend.services.telemetry import query_component_telemetry
 from backend.services.verifier import verify_remediation
@@ -92,6 +97,12 @@ def current_organization(user: User = Depends(current_user), db: Session = Depen
     if organization is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     return organization
+
+
+@router.get("/auth/me", tags=["auth"])
+def current_user_profile(user: User = Depends(current_user)) -> dict[str, str]:
+    return {"id": str(user.id), "organization_id": str(user.organization_id),
+            "email": user.email, "role": user.role}
 
 
 @router.post("/auth/register", response_model=OrganizationResponse, status_code=201, tags=["auth"])
@@ -163,6 +174,112 @@ def create_incident(payload: IncidentCreate, user: User = Depends(current_user),
 def list_incidents(user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[Incident]:
     return list(db.scalars(select(Incident).where(Incident.organization_id == user.organization_id)
                            .order_by(Incident.created_at.desc()).limit(100)))
+
+
+def _retain_outcome(db: Session, record: IncidentOutcome) -> None:
+    """Attempt external retention after local commit; never lose confirmed resolution."""
+    from datetime import datetime, timezone
+
+    from backend.config import get_settings
+
+    if not get_settings().hindsight_api_key:
+        record.memory_status = "not_configured"
+        record.memory_error = None
+        record.memory_attempted_at = datetime.now(timezone.utc)
+        db.commit()
+        return
+    incident = db.get(Incident, record.incident_id)
+    component = db.get(Component, record.component_id)
+    content = (f"Confirmed incident: {incident.title if incident else record.incident_id}. "
+               f"Service: {component.external_id if component else record.component_id}. "
+               f"Root cause: {record.root_cause}. Remediation: {record.remediation}. "
+               f"Outcome: {record.outcome}. Lessons: {record.lessons}")
+    try:
+        record.memory_id = retain_outcome(record.organization_id, content)
+        record.memory_status = "retained"
+        record.memory_error = None
+    except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as exc:  # provider failure is visible and retryable
+        logger.warning("Hindsight outcome retention failed", extra={"outcome_id": str(record.id), "error": str(exc)[:300]})
+        record.memory_status = "failed"
+        record.memory_error = str(exc)[:1000]
+    record.memory_attempted_at = datetime.now(timezone.utc)
+    db.commit()
+
+
+@router.post("/incidents/{incident_id}/resolve", response_model=IncidentOutcomeResponse,
+             status_code=201, tags=["incidents"])
+def resolve_incident(incident_id: UUID, payload: IncidentOutcomeCreate,
+                     user: User = Depends(current_user), db: Session = Depends(get_db)) -> IncidentOutcome:
+    incident = db.scalar(select(Incident).where(
+        Incident.id == incident_id, Incident.organization_id == user.organization_id
+    ).with_for_update())
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    if incident.status == "resolved":
+        raise HTTPException(status_code=409, detail="Incident is already resolved")
+    component = db.scalar(select(Component).where(
+        Component.id == payload.component_id, Component.organization_id == user.organization_id,
+        Component.project_id == incident.project_id,
+    ))
+    if component is None:
+        raise HTTPException(status_code=404, detail="Component not found")
+    record = IncidentOutcome(
+        organization_id=user.organization_id, project_id=incident.project_id,
+        incident_id=incident.id, component_id=component.id, confirmed_by=user.id,
+        root_cause=payload.root_cause, remediation=payload.remediation,
+        outcome=payload.outcome, lessons=payload.lessons,
+        memory_status="pending",
+    )
+    incident.status = "resolved"
+    db.add(record)
+    try:
+        db.commit()
+        db.refresh(record)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Incident outcome was already recorded") from exc
+    _retain_outcome(db, record)
+    db.refresh(record)
+    return record
+
+
+@router.get("/outcomes", response_model=list[IncidentOutcomeResponse], tags=["memory"])
+def list_outcomes(user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[IncidentOutcome]:
+    return list(db.scalars(select(IncidentOutcome).where(
+        IncidentOutcome.organization_id == user.organization_id
+    ).order_by(IncidentOutcome.confirmed_at.desc()).limit(200)))
+
+
+@router.post("/outcomes/{outcome_id}/retain", response_model=IncidentOutcomeResponse, tags=["memory"])
+def retry_outcome_retention(outcome_id: UUID, user: User = Depends(current_user),
+                            db: Session = Depends(get_db)) -> IncidentOutcome:
+    record = db.scalar(select(IncidentOutcome).where(
+        IncidentOutcome.id == outcome_id, IncidentOutcome.organization_id == user.organization_id
+    ).with_for_update())
+    if record is None:
+        raise HTTPException(status_code=404, detail="Outcome not found")
+    if record.memory_status == "retained":
+        return record
+    _retain_outcome(db, record)
+    db.refresh(record)
+    return record
+
+
+@router.post("/memory/recall", tags=["memory"])
+def recall_memory(payload: dict, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    from backend.services.experience_memory import recall_experiences, recall_local_experiences
+    query = str(payload.get("query", "")).strip()
+    if not query or len(query) > 1000:
+        raise HTTPException(status_code=422, detail="query must contain 1–1000 characters")
+    local = recall_local_experiences(db, user.organization_id, query)
+    try:
+        memories = recall_experiences(user.organization_id, query)
+        return {"status": "connected" if memories else "connected_empty", "memories": memories + local}
+    except RuntimeError:
+        return {"status": "local_only" if local else "not_configured", "memories": local}
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        logger.warning("Hindsight recall failed", extra={"organization_id": str(user.organization_id), "error": str(exc)[:300]})
+        return {"status": "unavailable_local" if local else "unavailable", "memories": local}
 
 
 @router.post("/components", response_model=ComponentResponse, status_code=201, tags=["components"])

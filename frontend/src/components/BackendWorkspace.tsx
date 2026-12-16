@@ -1,308 +1,146 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react'
-import {
-  apiRequest, login, registerOrganization,
-  type ComponentRecord, type ComponentTelemetry, type Incident, type Investigation, type Organization, type Project,
-  type Remediation, type Verification, getComponentTelemetry, investigateIncident, searchRemediations, verifyRemediation,
-} from '@/lib/api'
+import { FormEvent, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Activity, AlertTriangle, Bell, Boxes, Brain, CheckCircle2, CircleHelp, FileText, Gauge, Network, Radio, Settings, ShieldCheck, Siren, Users } from 'lucide-react'
+import { apiRequest, login, registerOrganization, type ComponentRecord, type ComponentTelemetry, type Incident, type Investigation, type Organization, type Project } from '@/lib/api'
 
-interface SessionData {
-  token: string
-  organizationSlug: string
-  email: string
-}
-
+type Session = { token: string; organizationSlug: string; email: string }
+type Page = 'Overview' | 'Incidents' | 'Alerts' | 'Follow-ups' | 'Services' | 'Evidence' | 'Telemetry' | 'Experience memory' | 'Post-mortems' | 'Team & settings'
+type Evidence = { id: string; component_id: string | null; incident_id: string | null; provider: string; source_ref: string; evidence_type: string; payload: Record<string, unknown>; observed_at: string; authority: string; source_kind: string; verified_at: string | null; environment: string | null; region: string | null }
+type Outcome = { id: string; incident_id: string; component_id: string; root_cause: string; remediation: string; outcome: string; lessons: string; memory_status: string; memory_error: string | null; confirmed_at: string }
+type ArchEvent = { id: string; component_id: string; event_kind: string; attribute_path: string | null; value: unknown; valid_from: string; note: string | null; evidence_id: string }
+type ArchitectureState = { attributes: Record<string, unknown>; dependencies: string[]; conflicts: Record<string,string[]>; event_ids: string[]; identity: string | null }
+type Memory = { id: string; text: string }
+type Profile = { id: string; organization_id: string; email: string; role: string }
+type Verify = { verdict: string; explanation: { decision_reason: string; evaluated_preconditions: Array<{key:string;state:string;reason:string|null;evidence_refs:string[];architecture_event_refs:string[]}>; valid_time:string; known_at:string; policy_version:string } }
 const SESSION_KEY = 'tracelens.session.v1'
-
-function readSession(): SessionData | null {
-  try {
-    const value = sessionStorage.getItem(SESSION_KEY)
-    return value ? JSON.parse(value) as SessionData : null
-  } catch {
-    return null
-  }
-}
+const NAV: Array<{ name: Page; icon: typeof Activity }> = [
+  { name: 'Overview', icon: Gauge }, { name: 'Incidents', icon: Siren }, { name: 'Alerts', icon: Bell },
+  { name: 'Follow-ups', icon: CheckCircle2 }, { name: 'Services', icon: Boxes },
+  { name: 'Evidence', icon: ShieldCheck }, { name: 'Telemetry', icon: Radio }, { name: 'Experience memory', icon: Brain },
+  { name: 'Post-mortems', icon: FileText }, { name: 'Team & settings', icon: Users },
+]
+function storedSession(): Session | null { try { const raw = sessionStorage.getItem(SESSION_KEY); return raw ? JSON.parse(raw) as Session : null } catch { return null } }
+function date(value?: string) { return value ? new Date(value).toLocaleString() : '—' }
+function AppCard({children, className=''}:{children:ReactNode;className?:string}) { return <section className={`tl-card ${className}`}>{children}</section> }
 
 export function BackendWorkspace() {
-  const [session, setSession] = useState<SessionData | null>(readSession)
-  const [organization, setOrganization] = useState<Organization | null>(null)
+  const [session, setSession] = useState<Session | null>(storedSession)
+  const [org, setOrg] = useState<Organization | null>(null)
+  const [profile, setProfile] = useState<Profile | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
   const [components, setComponents] = useState<ComponentRecord[]>([])
   const [incidents, setIncidents] = useState<Incident[]>([])
+  const [evidence, setEvidence] = useState<Evidence[]>([])
+  const [outcomes, setOutcomes] = useState<Outcome[]>([])
+  const [page, setPage] = useState<Page>('Overview')
   const [projectId, setProjectId] = useState('')
   const [componentId, setComponentId] = useState('')
-  const [query, setQuery] = useState('connection pool')
-  const [remediations, setRemediations] = useState<Remediation[]>([])
-  const [verifications, setVerifications] = useState<Record<string, Verification>>({})
-  const [investigation, setInvestigation] = useState<Investigation | null>(null)
-  const [telemetry, setTelemetry] = useState<ComponentTelemetry | null>(null)
-  const [registerMode, setRegisterMode] = useState(false)
+  const [incidentId, setIncidentId] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [registerMode, setRegisterMode] = useState(false)
+  const [investigation, setInvestigation] = useState<Investigation | null>(null)
+  const [telemetry, setTelemetry] = useState<ComponentTelemetry | null>(null)
+  const [events, setEvents] = useState<ArchEvent[]>([])
+  const [architectureState, setArchitectureState] = useState<ArchitectureState | null>(null)
+  const [memories, setMemories] = useState<Memory[]>([])
+  const [memoryStatus, setMemoryStatus] = useState('not queried')
+  const [query, setQuery] = useState('connection pool')
+  const [verdicts, setVerdicts] = useState<Record<string, Verify>>({})
+  const [remediations, setRemediations] = useState<Array<{id:string;title:string;strategy:string}>>([])
+  const [showNewComponent, setShowNewComponent] = useState(false)
 
-  const activeProject = projects.find((project) => project.id === projectId)
-  const projectIncidents = useMemo(
-    () => incidents.filter((incident) => incident.project_id === projectId), [incidents, projectId],
-  )
-  const projectComponents = useMemo(
-    () => components.filter((component) => component.project_id === projectId), [components, projectId],
-  )
-  const activeComponent = projectComponents.find((component) => component.id === componentId)
+  const activeProject = projects.find(x => x.id === projectId)
+  const projectComponents = useMemo(() => components.filter(x => x.project_id === projectId), [components, projectId])
+  const activeComponent = components.find(x => x.id === componentId)
+  const projectIncidents = useMemo(() => incidents.filter(x => x.project_id === projectId), [incidents, projectId])
+  const selectedIncident = incidents.find(x => x.id === incidentId)
+  const projectEvidence = evidence.filter(x => !x.component_id || projectComponents.some(c => c.id === x.component_id))
 
-  useEffect(() => {
-    if (!session) return
-    let current = true
-    setBusy(true)
+  const refresh = useCallback(async (token: string, quiet = false) => {
+    if (!quiet) setBusy(true)
     setError('')
-    Promise.all([
-      apiRequest<Organization>('/api/v1/organizations/me', session.token),
-      apiRequest<Project[]>('/api/v1/projects', session.token),
-      apiRequest<ComponentRecord[]>('/api/v1/components', session.token),
-      apiRequest<Incident[]>('/api/v1/incidents', session.token),
-    ]).then(([org, nextProjects, nextComponents, nextIncidents]) => {
-      if (!current) return
-      setOrganization(org)
-      setProjects(nextProjects)
-      setComponents(nextComponents)
-      setIncidents(nextIncidents)
-      setProjectId((selected) => nextProjects.some((project) => project.id === selected)
-        ? selected : nextProjects[0]?.id ?? '')
-    }).catch((reason: unknown) => {
-      if (current) setError(reason instanceof Error ? reason.message : 'Could not load workspace data.')
-    }).finally(() => { if (current) setBusy(false) })
-    return () => { current = false }
-  }, [session])
-
-  useEffect(() => {
-    if (!projectComponents.some((component) => component.id === componentId)) {
-      setComponentId(projectComponents[0]?.id ?? '')
-    }
-  }, [projectId, components]) // Resolve the service selector when a project or API data changes.
-
-  async function onLogin(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    setBusy(true); setError(''); setNotice('')
     try {
-      const organizationSlug = String(form.get('organization_slug') ?? '').trim()
-      const email = String(form.get('email') ?? '').trim()
-      const password = String(form.get('password') ?? '')
-      if (registerMode) {
-        const organizationName = String(form.get('organization_name') ?? '').trim()
-        await registerOrganization(organizationName, organizationSlug, email, password)
-      }
-      const token = await login(organizationSlug, email, password)
-      const nextSession = { token, organizationSlug, email }
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(nextSession))
-      setSession(nextSession)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Authentication failed.')
-    } finally { setBusy(false) }
-  }
+      const [nextOrg, nextProfile, nextProjects, nextComponents, nextIncidents, nextEvidence, nextOutcomes] = await Promise.all([
+        apiRequest<Organization>('/api/v1/organizations/me', token), apiRequest<Profile>('/api/v1/auth/me', token), apiRequest<Project[]>('/api/v1/projects', token),
+        apiRequest<ComponentRecord[]>('/api/v1/components', token), apiRequest<Incident[]>('/api/v1/incidents', token),
+        apiRequest<Evidence[]>('/api/v1/evidence', token), apiRequest<Outcome[]>('/api/v1/outcomes', token),
+      ])
+      setOrg(nextOrg); setProfile(nextProfile); setProjects(nextProjects); setComponents(nextComponents); setIncidents(nextIncidents); setEvidence(nextEvidence); setOutcomes(nextOutcomes)
+      setProjectId(current => nextProjects.some(x => x.id === current) ? current : nextProjects[0]?.id ?? '')
+      setComponentId(current => nextComponents.some(x => x.id === current) ? current : nextComponents[0]?.id ?? '')
+      setIncidentId(current => nextIncidents.some(x => x.id === current) ? current : nextIncidents[0]?.id ?? '')
+    } catch (e) { setError(e instanceof Error ? e.message : 'Workspace could not be loaded') }
+    finally { if (!quiet) setBusy(false) }
+  }, [])
+  useEffect(() => { if (session) void refresh(session.token) }, [session, refresh])
+  useEffect(() => { if (!session) return; const timer = window.setInterval(() => void refresh(session.token, true), 30_000); return () => window.clearInterval(timer) }, [session, refresh])
+  useEffect(() => { setInvestigation(null); setTelemetry(null); setEvents([]); setArchitectureState(null); setVerdicts({}); setRemediations([]) }, [componentId, incidentId])
 
-  function signOut() {
-    sessionStorage.removeItem(SESSION_KEY)
-    setSession(null); setOrganization(null); setProjects([]); setComponents([]); setIncidents([])
-    setRemediations([]); setVerifications({}); setError(''); setNotice('')
-  }
-
-  async function createProject(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!session) return
-    const currentForm = event.currentTarget
-    const form = new FormData(currentForm)
-    setBusy(true); setError(''); setNotice('')
+  async function submitAuth(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); const fd = new FormData(e.currentTarget); setBusy(true); setError('')
+    const slug = String(fd.get('organization_slug') ?? '').trim(), email = String(fd.get('email') ?? '').trim(), password = String(fd.get('password') ?? '')
     try {
-      const name = String(form.get('project_name') ?? '').trim()
-      const slug = String(form.get('project_slug') ?? '').trim()
-      const created = await apiRequest<Project>('/api/v1/projects', session.token, {
-        method: 'POST', body: JSON.stringify({ name, slug }),
-      })
-      setProjects((previous) => [...previous, created])
-      setProjectId(created.id)
-      setNotice(`Project “${created.name}” created.`)
-      currentForm.reset()
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Project could not be created.')
-    } finally { setBusy(false) }
+      if (registerMode) await registerOrganization(String(fd.get('organization_name') ?? '').trim(), slug, email, password)
+      const token = await login(slug, email, password); const next = { token, organizationSlug: slug, email }
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(next)); setSession(next); setNotice('Signed in successfully.')
+    } catch (e) { setError(e instanceof Error ? e.message : 'Authentication failed') } finally { setBusy(false) }
   }
-
-  async function createIncident(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!session || !projectId) return
-    const currentForm = event.currentTarget
-    const form = new FormData(currentForm)
-    setBusy(true); setError(''); setNotice('')
-    try {
-      const created = await apiRequest<Incident>('/api/v1/incidents', session.token, {
-        method: 'POST', body: JSON.stringify({
-          project_id: projectId,
-          title: String(form.get('incident_title') ?? '').trim(),
-          description: String(form.get('incident_description') ?? '').trim(),
-        }),
-      })
-      setIncidents((previous) => [created, ...previous])
-      setNotice('Incident recorded.')
-      currentForm.reset()
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Incident could not be recorded.')
-    } finally { setBusy(false) }
+  function signOut() { sessionStorage.removeItem(SESSION_KEY); setSession(null); setOrg(null); setProjects([]); setComponents([]); setIncidents([]); setEvidence([]); setOutcomes([]); setNotice('') }
+  async function formPost<T>(e: FormEvent<HTMLFormElement>, path: string, body: (fd: FormData) => unknown, success: string, after?: (result:T)=>void) {
+    e.preventDefault(); if (!session) return; const form = e.currentTarget; setBusy(true); setError(''); setNotice('')
+    try { const result = await apiRequest<T>(path, session.token, { method: 'POST', body: JSON.stringify(body(new FormData(form))) }); after?.(result); form.reset(); await refresh(session.token, true); setNotice(success) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Request failed') } finally { setBusy(false) }
   }
-
-  async function retrieveRemediations(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!session || !activeProject || !activeComponent) return
-    setBusy(true); setError(''); setNotice(''); setRemediations([]); setVerifications({})
-    try {
-      const matches = await searchRemediations(session.token, activeProject.id, activeComponent, query)
-      setRemediations(matches)
-      setNotice(matches.length ? `${matches.length} historical candidate${matches.length === 1 ? '' : 's'} found.` : 'No historical candidates match this service and scope.')
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Historical retrieval failed.')
-    } finally { setBusy(false) }
+  async function investigate(incident = selectedIncident, component = activeComponent) {
+    if (!session || !incident || !component) return; setBusy(true); setError(''); setInvestigation(null)
+    try { const result = await apiRequest<Investigation>(`/api/v1/incidents/${incident.id}/investigations`, session.token, { method:'POST', body:JSON.stringify({component_id:component.id,environment:component.environment,region:component.region,query}) }); setInvestigation(result); setPage('Incidents'); setIncidentId(incident.id); setNotice(`Investigation completed for ${component.name}.`) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Investigation failed') } finally { setBusy(false) }
   }
-
-  async function checkRemediation(remediation: Remediation) {
-    if (!session || !activeComponent) return
-    setBusy(true); setError('')
-    try {
-      const result = await verifyRemediation(session.token, remediation.id, activeComponent)
-      setVerifications((previous) => ({ ...previous, [remediation.id]: result }))
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Verification failed.')
-    } finally { setBusy(false) }
+  async function loadArchitecture() {
+    if (!session || !activeComponent) return; setBusy(true); setError('')
+    try { const query = `environment=${encodeURIComponent(activeComponent.environment)}${activeComponent.region ? `&region=${encodeURIComponent(activeComponent.region)}`:''}`; const [nextEvents,state] = await Promise.all([apiRequest<ArchEvent[]>(`/api/v1/architecture/components/${activeComponent.id}/events?${query}`, session.token),apiRequest<ArchitectureState>(`/api/v1/architecture/components/${activeComponent.id}/state?${query}`,session.token)]); setEvents(nextEvents);setArchitectureState(state) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Architecture unavailable') } finally { setBusy(false) }
   }
+  async function loadTelemetry() { if (!session || !activeComponent) return; setBusy(true); setError(''); try { setTelemetry(await apiRequest<ComponentTelemetry>(`/api/v1/telemetry/components/${activeComponent.id}`,session.token)) } catch(e) { setError(e instanceof Error ? e.message : 'Telemetry unavailable') } finally { setBusy(false) } }
+  async function retrieve() { if (!session || !activeComponent || !activeProject) return; setBusy(true); setError(''); try { const q = new URLSearchParams({project_id:activeProject.id,component_id:activeComponent.id,environment:activeComponent.environment,q:query}); if(activeComponent.region) q.set('region',activeComponent.region); setRemediations(await apiRequest(`/api/v1/remediations/search?${q}`,session.token)) } catch(e) { setError(e instanceof Error ? e.message : 'History retrieval failed') } finally { setBusy(false) } }
+  async function verify(id: string) { if (!session || !activeComponent) return; setBusy(true); setError(''); try { const v = await apiRequest<Verify>('/api/v1/verification',session.token,{method:'POST',body:JSON.stringify({remediation_id:id,component_id:activeComponent.id,environment:activeComponent.environment,region:activeComponent.region})}); setVerdicts(old=>({...old,[id]:v})) } catch(e) { setError(e instanceof Error ? e.message : 'Verification failed') } finally { setBusy(false) } }
+  async function recall() { if (!session) return; setBusy(true); setError(''); try { const data=await apiRequest<{status:string;memories:Memory[]}>('/api/v1/memory/recall',session.token,{method:'POST',body:JSON.stringify({query})}); setMemories(data.memories);setMemoryStatus(data.status) } catch(e) {setError(e instanceof Error?e.message:'Recall failed')} finally {setBusy(false)} }
 
-  async function startInvestigation(incident: Incident) {
-    if (!session || !activeComponent) return
-    setBusy(true); setError(''); setInvestigation(null)
-    try {
-      const result = await investigateIncident(session.token, incident.id, activeComponent, query)
-      setInvestigation(result)
-      setNotice(`Investigation completed for ${incident.title}.`)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Investigation failed.')
-    } finally { setBusy(false) }
-  }
+  if (!session) return <main className="tl-auth"><div className="tl-auth-brand"><span className="tl-mark"><Activity size={20}/></span><div><b>TraceLens</b><small>Architecture-aware SRE</small></div></div><section className="tl-auth-card"><div className="eyebrow">TRACE LENS 2.0 · SECURE WORKSPACE</div><h1>{registerMode ? 'Create your workspace' : 'Welcome back'}</h1><p>Investigate incidents with the architecture and evidence they depend on.</p><form onSubmit={submitAuth} className="tl-form">{registerMode&&<label>Organization name<input name="organization_name" required minLength={2}/></label>}<label>Organization slug<input name="organization_slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="acme-platform"/></label><label>Email<input name="email" type="email" required autoComplete="email"/></label><label>Password<input name="password" type="password" required minLength={registerMode?12:1} autoComplete={registerMode?'new-password':'current-password'}/></label><button className="tl-primary" disabled={busy}>{busy?'Connecting…':registerMode?'Create organization':'Sign in'}</button></form><button className="tl-link" onClick={()=>setRegisterMode(x=>!x)}>{registerMode?'Already registered? Sign in':'Create an organization'}</button>{error&&<div className="tl-error" role="alert">{error}</div>}</section></main>
 
-  async function loadTelemetry() {
-    if (!session || !activeComponent) return
-    setBusy(true); setError('')
-    try { setTelemetry(await getComponentTelemetry(session.token, activeComponent)) }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'Telemetry query failed.') }
-    finally { setBusy(false) }
-  }
-
-  return (
-    <section className="backend-workspace" aria-labelledby="backend-workspace-title">
-      <header className="backend-workspace-header">
-        <div>
-          <span className="backend-eyebrow">LIVE BACKEND WORKSPACE</span>
-          <h2 id="backend-workspace-title">Architecture-aware incident workspace</h2>
-          <p>Tenant-scoped project data, historical retrieval, and deterministic remediation checks.</p>
-        </div>
-        {session && <button className="backend-signout" onClick={signOut}>Sign out</button>}
-      </header>
-
-      {!session ? (
-        <form className="backend-auth-form" onSubmit={onLogin}>
-          {registerMode && <label>Organization name<input name="organization_name" required minLength={2} maxLength={200} /></label>}
-          <label>Organization slug<input name="organization_slug" required autoComplete="organization" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" /></label>
-          <label>Email<input name="email" type="email" required autoComplete="email" /></label>
-          <label>Password<input name="password" type="password" required minLength={12} autoComplete={registerMode ? 'new-password' : 'current-password'} /></label>
-          <div className="backend-form-actions">
-            <button className="backend-primary" disabled={busy}>{busy ? 'Connecting…' : registerMode ? 'Create organization' : 'Sign in'}</button>
-            <button type="button" className="backend-text-button" onClick={() => setRegisterMode((value) => !value)}>
-              {registerMode ? 'Already have an organization? Sign in' : 'Create an organization'}
-            </button>
-          </div>
-        </form>
-      ) : (
-        <div className="backend-workspace-body">
-          <div className="backend-session-line"><span><b>{organization?.name ?? session.organizationSlug}</b> · {session.email}</span><span>Authenticated with a session-scoped bearer token</span></div>
-          {busy && <p className="backend-inline-state" role="status">Loading or saving workspace data…</p>}
-          <div className="backend-control-row">
-            <label>Project<select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-              <option value="">Select a project</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-            </select></label>
-            <form className="backend-inline-form" onSubmit={createProject}>
-              <label>New project<input name="project_name" placeholder="Project name" required maxLength={200} /></label>
-              <label>Slug<input name="project_slug" placeholder="project-slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxLength={100} /></label>
-              <button disabled={busy}>Add project</button>
-            </form>
-          </div>
-
-          {activeProject && <>
-            <div className="backend-control-row">
-              <div><h3>Incidents · {activeProject.name}</h3><p>{projectIncidents.length ? `${projectIncidents.length} recorded` : 'No incidents recorded yet.'}</p></div>
-              <form className="backend-inline-form backend-incident-form" onSubmit={createIncident}>
-                <label>Incident title<input name="incident_title" placeholder="Connection exhaustion" required maxLength={300} /></label>
-                <label>Description<input name="incident_description" placeholder="What happened?" maxLength={20000} /></label>
-                <button disabled={busy}>Record incident</button>
-              </form>
-            </div>
-            {!!projectIncidents.length && <ul className="backend-incident-list">{projectIncidents.slice(0, 5).map((incident) => (
-              <li key={incident.id}><b>{incident.title}</b><span>{incident.status} · {new Date(incident.occurred_at).toLocaleString()}</span>
-                <button disabled={busy || !activeComponent} onClick={() => startInvestigation(incident)}>Investigate</button></li>
-            ))}</ul>}
-            {investigation && <article className="backend-remediation backend-investigation" aria-live="polite">
-              <div><h3>Investigation report</h3><p>{investigation.report.summary}</p>
-                <small>AI: {investigation.report.ai_status} · Experience memory: {investigation.report.memory_status}</small>
-                <h4>Hypotheses</h4>{investigation.report.hypotheses.length ? <ul>{investigation.report.hypotheses.map((hypothesis, index) => <li key={`${hypothesis.title}-${index}`}><b>{hypothesis.title}</b><p>{hypothesis.rationale}</p><small>Evidence: {hypothesis.evidence_ids.join(', ') || 'none cited'}</small></li>)}</ul> : <p>No evidence-backed hypotheses were generated.</p>}
-                <h4>Historical remediation verification</h4>{investigation.report.verification.length ? <ul>{investigation.report.verification.map((item) => <li key={item.verification_id}><b>{item.verdict.replaceAll('_', ' ')}</b> · {investigation.report.remediations.find((remediation) => remediation.id === item.remediation_id)?.title}</li>)}</ul> : <p>No scoped historical remediation matched this incident.</p>}
-                <details><summary>Investigation timeline and provenance</summary><ol>{investigation.report.timeline.map((entry, index) => <li key={`${entry.type}-${index}`}><b>{entry.type}</b> · {new Date(entry.at).toLocaleString()} · {entry.description}</li>)}</ol><p>Evidence: {investigation.report.provenance.evidence_ids.join(', ') || 'none'}<br />Architecture events: {investigation.report.provenance.architecture_event_ids.join(', ') || 'none'}</p></details>
-              </div>
-            </article>}
-            <div className="backend-retrieval">
-              <div className="backend-control-row"><div><h3>Telemetry explorer</h3><p>Provider queries are scoped by organization, service, environment, and region.</p></div>
-                <button disabled={busy || !activeComponent} onClick={loadTelemetry}>Refresh telemetry</button></div>
-              {telemetry && <div aria-live="polite"><p>{telemetry.scope.service_name} · {new Date(telemetry.scope.start).toLocaleString()} – {new Date(telemetry.scope.end).toLocaleString()}</p>
-                {Object.entries(telemetry.sources).map(([provider, source]) => <details key={provider} open>
-                  <summary>{provider} · {'status' in source ? source.status : 'unknown'}</summary>
-                  {provider === 'prometheus' && <p>{(source as ComponentTelemetry['sources']['prometheus']).metrics.length} metric series returned</p>}
-                  {provider === 'tempo' && <p>{(source as ComponentTelemetry['sources']['tempo']).traces.length} traces returned</p>}
-                  {provider === 'loki' && <p>{(source as ComponentTelemetry['sources']['loki']).streams.length} log streams returned</p>}
-                  {'errors' in source && source.errors?.length ? <p role="alert">Provider unavailable: {source.errors.join(', ')}</p> : null}
-                  <pre>{JSON.stringify(source, null, 2)}</pre>
-                </details>)}
-              </div>}
-            </div>
-            <div className="backend-retrieval">
-              <h3>Historical remediation check</h3>
-              {!projectComponents.length ? <p>Add architecture components through the API to evaluate service-scoped history.</p> : <form className="backend-retrieval-form" onSubmit={retrieveRemediations}>
-                <label>Service<select value={componentId} onChange={(event) => setComponentId(event.target.value)}>
-                  {projectComponents.map((component) => <option key={component.id} value={component.id}>{component.name} · {component.environment}{component.region ? ` · ${component.region}` : ''}</option>)}
-                </select></label>
-                <label>Search history<input value={query} onChange={(event) => setQuery(event.target.value)} maxLength={300} placeholder="connection pool" /></label>
-                <button disabled={busy || !activeComponent}>Retrieve candidates</button>
-              </form>}
-              {remediations.map((remediation) => <article className="backend-remediation" key={remediation.id}>
-                <div><h4>{remediation.title}</h4><p>{remediation.strategy}</p></div>
-                <button disabled={busy} onClick={() => checkRemediation(remediation)}>Run deterministic check</button>
-                {verifications[remediation.id] && <VerificationCard verification={verifications[remediation.id]} />}
-              </article>)}
-            </div>
-          </>}
-          {!projects.length && <p className="backend-empty">Create a project to begin recording incidents and evaluating historical remediations.</p>}
-        </div>
-      )}
-      {notice && <p className="backend-notice" role="status">{notice}</p>}
-      {error && <p className="backend-error" role="alert">{error}</p>}
-    </section>
-  )
+  const openCount = projectIncidents.filter(i=>i.status!=='resolved').length
+  return <div className="tl-shell"><aside className="tl-sidebar"><div className="tl-brand"><span className="tl-mark"><Activity size={18}/></span><div><b>TraceLens</b><small>AI SRE workspace</small></div></div><label className="tl-project-select">PROJECT<select value={projectId} onChange={e=>setProjectId(e.target.value)}><option value="">Select project</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><nav className="tl-nav">{NAV.map(({name,icon:Icon})=><button key={name} className={page===name?'active':''} onClick={()=>setPage(name)}><Icon size={16}/><span>{name}</span>{name==='Incidents'&&openCount>0&&<i>{openCount}</i>}</button>)}</nav><div className="tl-sidebar-foot"><div className="tl-provider"><span className="tl-live-dot"/> API connected <small>{components.length} services · {openCount} open incidents</small></div><button className="tl-user" onClick={()=>setPage('Team & settings')}><span className="tl-avatar">{session.email.slice(0,2).toUpperCase()}</span><span><b>{session.email}</b><small>{org?.name??session.organizationSlug}</small></span><Settings size={15}/></button></div></aside>
+  <main className="tl-main"><header className="tl-header"><div><span className="eyebrow">{org?.name??session.organizationSlug} / {activeProject?.name??'No project selected'}</span><h1>{page}</h1></div><div className="tl-header-right"><span className="tl-mode">{telemetry?.sources.prometheus.status==='synthetic'?'SYNTHETIC TELEMETRY': 'PROVIDER STATUS IN TELEMETRY'}</span><button onClick={()=>void refresh(session.token,true)}>Refresh</button><button title="Sign out" onClick={signOut}>Sign out</button></div></header>
+  {(busy||error||notice)&&<div className="tl-feedback">{busy&&<div className="tl-loading" role="status">Working…</div>}{notice&&<div className="tl-notice" role="status">{notice}</div>}{error&&<div className="tl-error" role="alert">{error}</div>}</div>}
+  {!activeProject&&<AppCard><h2>Create a project to begin</h2><form className="tl-inline-form" onSubmit={e=>void formPost(e,'/api/v1/projects',fd=>({name:fd.get('name'),slug:fd.get('slug')}),'Project created.')}><input name="name" required placeholder="Project name"/><input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="project-slug"/><button disabled={busy}>Create project</button></form></AppCard>}
+  {activeProject&&page==='Overview'&&<><div className="tl-welcome"><div><span className="eyebrow">SYSTEM OVERVIEW</span><h2>Operational context, in one place.</h2><p>Architecture, incidents and experience are grounded in tenant-scoped records.</p></div><button className="tl-primary" onClick={()=>setPage('Incidents')}>Open incident response <span>→</span></button></div><div className="tl-stat-grid"><Stat label="Open incidents" value={String(openCount)} icon={<Siren/>}/><Stat label="Services" value={String(projectComponents.length)} icon={<Boxes/>}/><Stat label="Evidence records" value={String(projectEvidence.length)} icon={<ShieldCheck/>}/><Stat label="Confirmed outcomes" value={String(outcomes.length)} icon={<Brain/>}/></div><div className="tl-two-col"><AppCard><CardHead title="Incident queue" action="View incidents" onClick={()=>setPage('Incidents')}/>{projectIncidents.slice(0,6).map(i=><button className="tl-list-row" key={i.id} onClick={()=>{setIncidentId(i.id);setPage('Incidents')}}><span className={i.status==='resolved'?'tl-check':'tl-warning'}>{i.status==='resolved'?<CheckCircle2 size={16}/>:<AlertTriangle size={16}/>}</span><span><b>{i.title}</b><small>{i.status} · {date(i.occurred_at)}</small></span><em>›</em></button>)}{!projectIncidents.length&&<Empty text="No incidents recorded in this project."/>}</AppCard><AppCard><CardHead title="Service health" action="Architecture" onClick={()=>setPage('Services')}/>{projectComponents.slice(0,6).map(c=><button className="tl-list-row" key={c.id} onClick={()=>{setComponentId(c.id);setPage('Services')}}><span className="tl-service-icon"><Activity size={15}/></span><span><b>{c.name}</b><small>{c.kind} · {c.environment}{c.region?` · ${c.region}`:''}</small></span><span className="tl-health">Registered</span></button>)}{!projectComponents.length&&<Empty text="No services registered yet."/>}</AppCard></div><AppCard><CardHead title="Recent architecture changes" action="Inspect architecture" onClick={()=>setPage('Services')}/>{activeComponent?<button className="tl-secondary" onClick={()=>void loadArchitecture()}>Load events for {activeComponent.name}</button>:<Empty text="Select or add a service to inspect architecture."/>}{events.slice(0,4).map(ev=><div className="tl-event" key={ev.id}><Network size={15}/><span><b>{ev.event_kind.replaceAll('_',' ')}</b><small>{ev.attribute_path??'dependency'} · {String(ev.value??'')} · {date(ev.valid_from)}</small></span></div>)}</AppCard></>}
+  {activeProject&&page==='Incidents'&&<><div className="tl-section-intro"><div><h2>Incident response</h2><p>Create an incident, attach evidence, run investigation, then confirm its outcome.</p></div></div><AppCard><h3>Record an incident</h3><form className="tl-form-grid" onSubmit={e=>void formPost<Incident>(e,'/api/v1/incidents',fd=>({project_id:projectId,title:fd.get('title'),description:fd.get('description')}),'Incident created.',r=>setIncidentId(r.id))}><input name="title" required placeholder="Incident title"/><input name="description" placeholder="Impact and symptoms"/><button disabled={busy}>Create incident</button></form></AppCard><div className="tl-two-col tl-incident-layout"><AppCard><CardHead title="Incidents"/><div className="tl-list">{projectIncidents.map(i=><button className={`tl-list-row ${incidentId===i.id?'selected':''}`} key={i.id} onClick={()=>setIncidentId(i.id)}><span className={i.status==='resolved'?'tl-check':'tl-warning'}>{i.status==='resolved'?<CheckCircle2 size={16}/>:<AlertTriangle size={16}/>}</span><span><b>{i.title}</b><small>{i.status} · {date(i.occurred_at)}</small></span></button>)}{!projectIncidents.length&&<Empty text="Create an incident to start an investigation."/>}</div></AppCard><div className="tl-stack">{selectedIncident?<><AppCard><div className="tl-detail-heading"><div><span className="eyebrow">{selectedIncident.status.toUpperCase()}</span><h2>{selectedIncident.title}</h2><p>{selectedIncident.description||'No description provided.'}</p></div></div><label className="tl-label">Impacted service<select value={componentId} onChange={e=>setComponentId(e.target.value)}><option value="">Choose service</option>{projectComponents.map(c=><option key={c.id} value={c.id}>{c.name} · {c.environment}</option>)}</select></label><div className="tl-actions"><button className="tl-primary" disabled={busy||!activeComponent} onClick={()=>void investigate()}>Run AI investigation</button><button className="tl-secondary" disabled={busy||!activeComponent} onClick={()=>void retrieve()}>Retrieve historical remediations</button></div>{remediations.map(r=><div className="tl-remediation" key={r.id}><div><b>{r.title}</b><p>{r.strategy}</p></div><button className="tl-secondary" onClick={()=>void verify(r.id)}>Verify against current architecture</button>{verdicts[r.id]&&<VerificationView verification={verdicts[r.id]}/>}</div>)}</AppCard><EvidenceForm session={session} incident={selectedIncident} component={activeComponent} busy={busy} onDone={()=>void refresh(session.token,true)}/>{selectedIncident.status!=='resolved'&&<ResolveForm session={session} incident={selectedIncident} component={activeComponent} busy={busy} onDone={()=>void refresh(session.token,true)}/ >}{investigation&&investigation.incident_id===selectedIncident.id&&<InvestigationView data={investigation}/>}</>:<AppCard><Empty text="Select an incident from the list or create one above."/></AppCard>}</div></div></>}
+  {activeProject&&page==='Alerts'&&<><div className="tl-section-intro"><div><h2>Incident alerts</h2><p>Open incidents are sourced from PostgreSQL. Telemetry providers are queried on demand; this workspace does not invent alert data.</p></div><label className="tl-label">Service<select value={componentId} onChange={e=>setComponentId(e.target.value)}>{projectComponents.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label></div><AppCard><CardHead title={`${projectIncidents.filter(i=>i.status!=='resolved').length} active incident alerts`}/>{projectIncidents.filter(i=>i.status!=='resolved').map(i=><button className="tl-list-row" key={i.id} onClick={()=>{setIncidentId(i.id);setPage('Incidents')}}><span className="tl-warning"><AlertTriangle size={16}/></span><span><b>{i.title}</b><small>{i.status} · {date(i.occurred_at)} · {i.description||'No impact description'}</small></span><em>Respond →</em></button>)}{!openCount&&<Empty text="No active incidents. No external alert manager is configured."/>}<div className="tl-callout"><Radio size={15}/>Provider alert ingestion and delivery are not configured in this release.</div></AppCard></>}
+  {activeProject&&page==='Follow-ups'&&<><div className="tl-section-intro"><div><h2>Follow-ups</h2><p>Open incidents need an engineer-confirmed resolution. Completed follow-ups are persisted post-mortem outcomes.</p></div></div><AppCard><CardHead title="Needs follow-up"/>{projectIncidents.filter(i=>i.status!=='resolved').map(i=><button className="tl-list-row" key={i.id} onClick={()=>{setIncidentId(i.id);setPage('Incidents')}}><span className="tl-warning"><AlertTriangle size={16}/></span><span><b>{i.title}</b><small>Confirm root cause, remediation and observed result · {date(i.occurred_at)}</small></span><em>Review →</em></button>)}{!openCount&&<Empty text="No unresolved incidents."/>}</AppCard><AppCard><CardHead title="Completed outcomes"/>{outcomes.map(o=><div className="tl-outcome-row" key={o.id}><CheckCircle2 size={16}/><div><b>{incidents.find(i=>i.id===o.incident_id)?.title??'Confirmed incident outcome'}</b><small>{o.lessons||o.outcome}</small></div><span className="tl-health">{o.memory_status}</span></div>)}{!outcomes.length&&<Empty text="Confirmed resolutions will appear here."/>}</AppCard></>}
+  {activeProject&&page==='Services'&&<>
+    <div className="tl-section-intro"><div><h2>Service architecture</h2><p>Temporal state and dependency edges are reconstructed from recorded architecture events.</p></div><button className="tl-primary" onClick={()=>setShowNewComponent(x=>!x)}>Add service</button></div>
+    {showNewComponent&&<AppCard><form className="tl-form-grid" onSubmit={e=>void formPost<ComponentRecord>(e,'/api/v1/components',fd=>({project_id:projectId,external_id:fd.get('external_id'),name:fd.get('name'),kind:fd.get('kind'),environment:fd.get('environment')||'production',region:fd.get('region')||null,attributes:{}}),'Service added.',r=>{setComponentId(r.id);setShowNewComponent(false)})}><input name="name" required placeholder="Service name"/><input name="external_id" required placeholder="orders-api"/><input name="kind" required placeholder="api / worker / database"/><input name="environment" defaultValue="production"/><input name="region" placeholder="Region (optional)"/><button disabled={busy}>Save service</button></form></AppCard>}
+    <div className="tl-two-col"><AppCard><CardHead title="Services"/>{projectComponents.map(c=><button className={`tl-list-row ${componentId===c.id?'selected':''}`} key={c.id} onClick={()=>setComponentId(c.id)}><span className="tl-service-icon"><Activity size={15}/></span><span><b>{c.name}</b><small>{c.external_id} · {c.kind} · {c.environment}</small></span><em>›</em></button>)}{!projectComponents.length&&<Empty text="Register a service to begin architecture tracking."/>}</AppCard>
+      <AppCard>{activeComponent?<><CardHead title={activeComponent.name} action="Load current state & history" onClick={()=>void loadArchitecture()}/><p className="tl-muted">Identity {activeComponent.external_id} · {activeComponent.environment}{activeComponent.region?` / ${activeComponent.region}`:''}</p>
+        {architectureState&&<><h4>Current architecture map</h4><div className="tl-arch-map"><div className="tl-arch-node"><Activity size={15}/><b>{activeComponent.name}</b></div>{architectureState.dependencies.map(id=><div className="tl-arch-edge" key={id}><span>depends on</span><i>→</i><b>{components.find(c=>c.id===id)?.name??id}</b></div>)}{!architectureState.dependencies.length&&<small>No current dependency edges.</small>}</div><h4>Current attributes</h4>{Object.entries(architectureState.attributes).map(([key,value])=><div className="tl-attribute" key={key}><code>{key}</code><b>{JSON.stringify(value)}</b></div>)}{Object.keys(architectureState.conflicts).length>0&&<div className="tl-error">Conflicting architecture evidence: {Object.keys(architectureState.conflicts).join(', ')}</div>}</>}
+        <h4>Append-only architecture history</h4><div className="tl-event-list">{events.map(ev=><div className="tl-event" key={ev.id}><Network size={15}/><span><b>{ev.event_kind.replaceAll('_',' ')}{ev.attribute_path?`: ${ev.attribute_path}`:''}</b><small>{String(ev.value??'dependency change')} · valid {date(ev.valid_from)}</small><small>Event {ev.id} · evidence {ev.evidence_id}</small>{ev.note&&<small>{ev.note}</small>}</span></div>)}{!events.length&&<Empty text="Load the architecture event history. Events include validity time and evidence provenance."/>}</div>
+      </>:<Empty text="Choose a service to inspect its current dependency map and timeline."/>}</AppCard>
+    </div>
+  </>}
+  {activeProject&&page==='Evidence'&&<><div className="tl-section-intro"><div><h2>Evidence registry</h2><p>Browser-submitted evidence is always unverified. Provider authority is assigned only by trusted adapters.</p></div></div><EvidenceForm session={session} incident={selectedIncident} component={activeComponent} busy={busy} onDone={()=>void refresh(session.token,true)}/><AppCard><CardHead title={`${projectEvidence.length} records`}/>{projectEvidence.map(ev=><div className="tl-evidence-row" key={ev.id}><span className={`authority-pill ${ev.authority}`}>{ev.authority}</span><div><b>{ev.evidence_type}</b><small>{ev.provider} · {ev.source_ref} · observed {date(ev.observed_at)}</small><small>Service {components.find(c=>c.id===ev.component_id)?.name??'unscoped'} · {ev.environment??'environment unknown'} · {ev.source_kind}{ev.verified_at?` · verified ${date(ev.verified_at)}`:''}</small><details><summary>Payload</summary><pre>{JSON.stringify(ev.payload,null,2)}</pre></details></div></div>)}{!projectEvidence.length&&<Empty text="No evidence records yet."/>}</AppCard></>}
+  {activeProject&&page==='Telemetry'&&<><div className="tl-section-intro"><div><h2>Telemetry explorer</h2><p>Provider status and source errors are surfaced per query. Synthetic fixture data is clearly labeled.</p></div><label className="tl-label">Service<select value={componentId} onChange={e=>setComponentId(e.target.value)}>{projectComponents.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label></div><AppCard><button className="tl-primary" disabled={busy||!activeComponent} onClick={()=>void loadTelemetry()}>Query telemetry sources</button>{telemetry&&<><div className="tl-telemetry-head"><span>{telemetry.scope.service_name}</span><small>{date(telemetry.scope.start)} – {date(telemetry.scope.end)}</small></div><div className="tl-three-col">{Object.entries(telemetry.sources).map(([provider,source])=><div className="tl-provider-card" key={provider}><span className="eyebrow">{provider}</span><b>{source.status}</b><small>{'metrics' in source?`${source.metrics.length} metric series`:'traces' in source?`${source.traces.length} traces`:`${source.streams.length} log streams`}</small>{source.errors?.map(err=><small className="tl-error" key={err}>{err}</small>)}<details><summary>Inspect response</summary><pre>{JSON.stringify(source,null,2)}</pre></details></div>)}</div><p className="tl-muted">{telemetry.sources.prometheus.status==='synthetic'?'Synthetic fixture telemetry — not data from a connected provider.':'Provider-backed data; check each source status above.'}</p></>}</AppCard></>}
+  {activeProject&&page==='Experience memory'&&<><div className="tl-section-intro"><div><h2>Experience memory</h2><p>Confirmed outcomes are retained per organization. Historical memory is advisory; the Arbiter remains authoritative.</p></div></div><AppCard><form className="tl-inline-form" onSubmit={e=>{e.preventDefault();void recall()}}><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Recall similar incidents"/><button disabled={busy}>Recall from Hindsight</button></form><div className="tl-memory-status">Hindsight status: <b>{memoryStatus}</b>{memoryStatus==='not_configured'&&<span> · local confirmed outcomes remain available</span>}</div>{memories.map((m,i)=><article className="tl-memory" key={m.id||i}><Brain size={16}/><div><b>Recalled experience</b><p>{m.text}</p><small>{m.id}</small></div></article>)}{!memories.length&&<Empty text="Run recall to search Hindsight Cloud. Provider failures remain visible; local post-mortems are listed below."/>}</AppCard><AppCard><CardHead title="Locally confirmed incident outcomes"/>{outcomes.map(o=><div className="tl-outcome-row" key={o.id}><div><b>{incidents.find(i=>i.id===o.incident_id)?.title??'Incident outcome'}</b><small>{o.root_cause}</small><small>Memory: {o.memory_status}{o.memory_error?` · ${o.memory_error}`:''}</small></div>{o.memory_status!=='retained'&&<button className="tl-secondary" onClick={()=>void apiRequest<Outcome>(`/api/v1/outcomes/${o.id}/retain`,session.token,{method:'POST'}).then(()=>refresh(session.token,true)).catch(e=>setError(String(e)))}>Retry retention</button>}</div>)}{!outcomes.length&&<Empty text="Resolved incidents become confirmed local experiences here."/>}</AppCard></>}
+  {activeProject&&page==='Post-mortems'&&<><div className="tl-section-intro"><div><h2>Post-mortems</h2><p>Resolution records capture engineer-confirmed root cause, action, outcome and lessons.</p></div></div>{outcomes.map(o=><AppCard key={o.id}><span className="eyebrow">CONFIRMED · {date(o.confirmed_at)}</span><h3>{incidents.find(i=>i.id===o.incident_id)?.title??'Resolved incident'}</h3><p><b>Root cause</b> · {o.root_cause}</p><p><b>Remediation</b> · {o.remediation}</p><p><b>Outcome</b> · {o.outcome}</p><p><b>Lessons</b> · {o.lessons||'—'}</p><span className="tl-memory-status">Hindsight: {o.memory_status}</span></AppCard>)}{!outcomes.length&&<AppCard><Empty text="No confirmed post-mortems. Resolve an incident from its incident workspace."/></AppCard>}</>}
+  {activeProject&&page==='Team & settings'&&<><div className="tl-section-intro"><div><h2>Workspace settings</h2><p>Organization scoped session, current project, and data boundaries.</p></div></div><AppCard><h3>{org?.name}</h3><p>Organization slug <code>{org?.slug}</code> · session user <code>{profile?.email??session.email}</code> · role <b>{profile?.role??'loading'}</b></p><p>API access is scoped to the authenticated organization. Organization administrators can review and accept operational assumptions.</p><label className="tl-label">Project<select value={projectId} onChange={e=>setProjectId(e.target.value)}>{projects.map(p=><option key={p.id} value={p.id}>{p.name} · {p.slug}</option>)}</select></label><form className="tl-inline-form" onSubmit={e=>void formPost<Project>(e,'/api/v1/projects',fd=>({name:fd.get('name'),slug:fd.get('slug')}),'Project created.')}><input name="name" required placeholder="New project name"/><input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="new-project"/><button disabled={busy}>Create project</button></form><div className="tl-callout"><ShieldCheck size={16}/>Remediations are advisory and read-only. Operational changes require human approval.</div></AppCard></>}
+  <footer className="tl-footer"><span><i/> {telemetry?.sources.prometheus.status==='synthetic'?'Synthetic telemetry fixture':'Telemetry integration status shown per query'}</span><span>TraceLens 2.0 · Architecture-aware incident response</span></footer>
+  </main></div>
 }
 
-function VerificationCard({ verification }: { verification: Verification }) {
-  return <div className={`backend-verification verdict-${verification.verdict.toLowerCase()}`}>
-    <strong>{verification.verdict.replaceAll('_', ' ')}</strong>
-    <span>{verification.explanation.decision_reason.replaceAll('_', ' ')}</span>
-    <details>
-      <summary>Evidence and provenance · {verification.explanation.policy_version}</summary>
-      <p>Evaluated at {verification.explanation.valid_time}; knowledge cutoff {verification.explanation.known_at}.</p>
-      <ul>{verification.explanation.evaluated_preconditions.map((condition) => <li key={condition.key}>
-        <b>{condition.key}</b>: {condition.state} · {condition.reason ?? 'no additional reason'}
-        <small> Evidence: {condition.evidence_refs.join(', ') || 'none'} · Architecture events: {condition.architecture_event_refs.join(', ') || 'none'}</small>
-      </li>)}</ul>
-    </details>
-  </div>
-}
+function Stat({label,value,icon}:{label:string;value:string;icon:ReactNode}){return <AppCard className="tl-stat"><span>{icon}</span><small>{label}</small><b>{value}</b></AppCard>}
+function CardHead({title,action,onClick}:{title:string;action?:string;onClick?:()=>void}){return <div className="tl-card-head"><h3>{title}</h3>{action&&<button className="tl-link" onClick={onClick}>{action} →</button>}</div>}
+function Empty({text}:{text:string}){return <div className="tl-empty">{text}</div>}
+function VerificationView({verification:v}:{verification:Verify}){return <div className={`tl-verdict ${v.verdict.toLowerCase()}`}><div><ShieldCheck size={17}/><b>{v.verdict.replaceAll('_',' ')}</b><span>{v.explanation.decision_reason.replaceAll('_',' ')}</span></div><details><summary>Assumptions, evidence and decision reasoning · {v.explanation.policy_version}</summary><p>Valid time {date(v.explanation.valid_time)} · knowledge cutoff {date(v.explanation.known_at)}</p>{v.explanation.evaluated_preconditions.map(c=><div className="tl-condition" key={c.key}><b>{c.key}</b> · {c.state}<p>{c.reason??'No additional reason'}</p><small>Evidence {c.evidence_refs.join(', ')||'none'} · Architecture events {c.architecture_event_refs.join(', ')||'none'}</small></div>)}</details></div>}
+function InvestigationView({data}:{data:Investigation}){return <AppCard><div className="tl-card-head"><div><span className="eyebrow">LANGGRAPH INVESTIGATION</span><h3>Evidence-backed report</h3></div><span className="tl-ai-state">AI {data.report.ai_status} · Memory {data.report.memory_status}</span></div><p>{data.report.summary}</p><h4>Hypotheses</h4>{data.report.hypotheses.map((h,i)=><div className="tl-hypothesis" key={i}><b>{h.title}</b><p>{h.rationale}</p><small>Evidence references: {h.evidence_ids.join(', ')||'none'}</small></div>)}<h4>Historical remediation verification</h4>{data.report.verification.map(v=><div className="tl-mini-verdict" key={v.verification_id}><b>{v.verdict.replaceAll('_',' ')}</b><details><summary>Deterministic explanation</summary><pre>{JSON.stringify(v.explanation,null,2)}</pre></details></div>)}{!data.report.verification.length&&<Empty text="No scoped historical remediation matched this incident."/>}<h4>Recommended checks</h4><ul>{data.report.recommended_checks.map(x=><li key={x}>{x}</li>)}</ul><details><summary>Timeline and provenance</summary>{data.report.timeline.map((x,i)=><div className="tl-timeline" key={i}><b>{x.type}</b><small>{date(x.at)} · {x.description}</small></div>)}<p>Evidence IDs: {data.report.provenance.evidence_ids.join(', ')||'none'}<br/>Architecture events: {data.report.provenance.architecture_event_ids.join(', ')||'none'}</p></details></AppCard>}
+function ResolveForm({session,incident,component,busy,onDone}:{session:Session;incident:Incident;component?:ComponentRecord;busy:boolean;onDone:()=>void}){const [error,setError]=useState('');return <AppCard><h3>Confirm resolution &amp; retain learning</h3><p className="tl-muted">This records the engineer-confirmed outcome locally and attempts Hindsight retention. It does not execute a production change.</p><form className="tl-form-grid" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);setError('');void apiRequest<Outcome>(`/api/v1/incidents/${incident.id}/resolve`,session.token,{method:'POST',body:JSON.stringify({component_id:component?.id,root_cause:f.get('root_cause'),remediation:f.get('remediation'),outcome:f.get('outcome'),lessons:f.get('lessons')})}).then(()=>onDone()).catch(err=>setError(err instanceof Error?err.message:'Resolution could not be recorded'))}}><textarea name="root_cause" required minLength={5} placeholder="Confirmed root cause"/><textarea name="remediation" required minLength={3} placeholder="Remediation performed"/><textarea name="outcome" required minLength={3} placeholder="Observed result"/><textarea name="lessons" placeholder="Operational lessons"/><button disabled={busy||!component}>Resolve incident &amp; retain outcome</button></form>{error&&<div role="alert" className="tl-error">{error}</div>}</AppCard>}
+function EvidenceForm({session,incident,component,busy,onDone}:{session:Session;incident?:Incident;component?:ComponentRecord;busy:boolean;onDone:()=>void}){const [error,setError]=useState('');return <AppCard><h3>Add evidence</h3><p className="tl-muted">Human-submitted evidence is stored as unverified and cannot establish provider authority.</p><form className="tl-form-grid" onSubmit={e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form);setError('');void apiRequest('/api/v1/evidence',session.token,{method:'POST',body:JSON.stringify({incident_id:incident?.id??null,component_id:component?.id??null,provider:String(f.get('provider')),source_ref:String(f.get('source_ref')),evidence_type:String(f.get('evidence_type')),payload:{text:String(f.get('payload'))},observed_at:new Date().toISOString(),environment:component?.environment??null,region:component?.region??null,authority:'unverified'})}).then(()=>{form.reset();onDone()}).catch(err=>setError(err instanceof Error?err.message:'Evidence could not be saved'))}}><input name="provider" required placeholder="Source / provider label"/><input name="source_ref" required placeholder="Runbook, ticket, log reference"/><input name="evidence_type" required placeholder="Evidence type"/><input name="payload" required placeholder="Observation or excerpt"/><button disabled={busy}>Attach unverified evidence</button></form>{error&&<div className="tl-error" role="alert">{error}</div>}</AppCard>}

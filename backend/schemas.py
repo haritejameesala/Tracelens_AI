@@ -61,6 +61,30 @@ class IncidentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class IncidentOutcomeCreate(BaseModel):
+    component_id: UUID
+    root_cause: str = Field(min_length=5, max_length=10000)
+    remediation: str = Field(min_length=3, max_length=10000)
+    outcome: str = Field(min_length=3, max_length=5000)
+    lessons: str = Field(default="", max_length=10000)
+
+
+class IncidentOutcomeResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    incident_id: UUID
+    component_id: UUID
+    root_cause: str
+    remediation: str
+    outcome: str
+    lessons: str
+    memory_status: str
+    memory_id: str | None
+    memory_error: str | None
+    confirmed_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
 class ComponentCreate(BaseModel):
     project_id: UUID
     external_id: str = Field(min_length=1, max_length=200)

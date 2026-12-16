@@ -10,3 +10,5 @@ dist/
 *.tsbuildinfo
 .coverage
 *.egg-info/
+frontend/playwright-report/
+frontend/test-results/
