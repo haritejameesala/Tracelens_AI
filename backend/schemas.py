@@ -43,6 +43,118 @@ class ProjectResponse(ProjectCreate):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ProjectInvitationCreate(BaseModel):
+    project_id: UUID
+    email: EmailStr
+    role: Literal["project_admin", "engineer", "viewer"] = "viewer"
+
+
+class ProjectInvitationResponse(BaseModel):
+    id: UUID
+    email: EmailStr
+    role: str
+    project_id: UUID
+    invitation_token: str
+    expires_at: datetime
+
+
+class ProjectInvitationAccept(BaseModel):
+    invitation_token: str = Field(min_length=32, max_length=128)
+    password: str = Field(min_length=12, max_length=128)
+
+
+class ProjectMembershipResponse(BaseModel):
+    user_id: UUID
+    email: EmailStr
+    project_id: UUID
+    role: str
+
+
+class AlertIngestKeyCreate(BaseModel):
+    project_id: UUID
+    name: str = Field(min_length=2, max_length=100)
+
+
+class AlertIngestKeyResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    name: str
+    ingest_key: str
+    created_at: datetime
+
+
+class AlertIngestCreate(BaseModel):
+    external_id: str = Field(min_length=1, max_length=300)
+    component_id: UUID
+    fingerprint: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=300)
+    description: str = Field(default="", max_length=10000)
+    severity: Literal["critical", "warning", "info"] = "warning"
+    starts_at: datetime | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class AlertResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    component_id: UUID
+    incident_id: UUID | None
+    provider: str
+    external_id: str
+    fingerprint: str
+    title: str
+    description: str
+    severity: str
+    status: str
+    occurrence_count: int
+    received_at: datetime
+    last_seen_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class FollowUpCreate(BaseModel):
+    incident_id: UUID
+    title: str = Field(min_length=2, max_length=300)
+    description: str = Field(default="", max_length=10000)
+    assignee_id: UUID | None = None
+    due_at: datetime | None = None
+
+
+class FollowUpUpdate(BaseModel):
+    status: Literal["open", "in_progress", "done", "cancelled"] | None = None
+    assignee_id: UUID | None = None
+    due_at: datetime | None = None
+
+
+class FollowUpResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    incident_id: UUID
+    title: str
+    description: str
+    status: str
+    assignee_id: UUID | None
+    created_by: UUID | None
+    due_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class InvestigationJobResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    incident_id: UUID
+    component_id: UUID
+    status: str
+    attempts: int
+    error: str | None
+    investigation_id: UUID | None
+    created_at: datetime
+    updated_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
 class IncidentCreate(BaseModel):
     project_id: UUID
     title: str = Field(min_length=1, max_length=300)

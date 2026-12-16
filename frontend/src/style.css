@@ -743,3 +743,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important; } }
 @media(max-width:900px) { .tl-shell { grid-template-columns:210px minmax(0,1fr); }.tl-main { padding-right:20px;padding-left:20px; }.tl-nav button { font-size:10px; } }
 @media(max-width:640px) { .tl-sidebar { z-index:4; }.tl-nav { grid-template-columns:repeat(4,minmax(0,1fr)); }.tl-nav button { min-height:49px;padding:5px 2px;font-size:8px; }.tl-main { padding-right:12px;padding-left:12px; }.tl-header { min-height:70px;gap:8px; }.tl-header-right { gap:5px; }.tl-header-signout { padding:0 7px; }.tl-mode,.tl-global-search kbd { display:none; }.tl-global-search { width:34px;justify-content:center;padding:0; }.tl-global-search input { position:fixed;top:72px;left:12px;width:calc(100vw - 24px);height:40px;padding:0 11px;border:1px solid #dfe3d9;border-radius:8px;background:#fff;box-shadow:0 4px 15px #23301c18; }.tl-global-search.expanded { width:34px; }.tl-overview-grid { grid-template-columns:1fr; }.tl-overview-footer { align-items:flex-start;gap:8px;flex-direction:column; }.tl-chart-summary { flex-wrap:wrap; } }
+.tl-alert-row { display:flex;align-items:center;gap:12px;padding:13px 0;border-top:1px solid #eff2ef;font-size:10px }
+.tl-alert-copy { flex:1;min-width:120px }
+.tl-alert-copy b,.tl-alert-copy small { display:block;margin:3px 0;overflow-wrap:anywhere }
+.tl-alert-copy small { color:var(--tl-muted);font-size:9px }
+.tl-alert-row select { max-width:145px;min-height:34px;border:1px solid var(--tl-line);border-radius:7px;background:white;color:var(--tl-ink);padding:0 8px }
+.tl-alert-row>.tl-secondary { white-space:nowrap }
+.tl-callout code { max-width:100%;overflow-wrap:anywhere;padding:4px 6px;border:1px solid #dce6d1;border-radius:5px;background:#fff;font-size:9px }
+@media(max-width:700px) { .tl-alert-row { align-items:flex-start;flex-wrap:wrap }.tl-alert-copy { flex-basis:calc(100% - 36px) }.tl-alert-row>.tl-secondary { margin-left:28px }.tl-callout { align-items:flex-start;flex-wrap:wrap } }

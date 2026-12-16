@@ -1,31 +1,44 @@
+import hashlib
 import logging
-from datetime import datetime, timezone
+import secrets
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import exists, func, literal_column, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.models import (
+    Alert,
+    AlertIngestKey,
     ArchitectureEvent,
     AssumptionLifecycleEvent,
     AssumptionSource,
     Component,
     EvidenceRecord,
+    FollowUp,
     Incident,
     IncidentOutcome,
+    InvestigationJob,
     InvestigationRun,
     OperationalAssumption,
     Organization,
     Project,
+    ProjectInvitation,
+    ProjectMembership,
     Remediation,
     User,
     VerificationResult,
 )
 from backend.schemas import (
+    AlertIngestCreate,
+    AlertIngestKeyCreate,
+    AlertIngestKeyResponse,
+    AlertResponse,
     ArchitectureEventCreate,
     ArchitectureEventResponse,
     ArchitectureStateResponse,
@@ -37,15 +50,23 @@ from backend.schemas import (
     ComponentResponse,
     EvidenceCreate,
     EvidenceResponse,
+    FollowUpCreate,
+    FollowUpResponse,
+    FollowUpUpdate,
     IncidentCreate,
     IncidentOutcomeCreate,
     IncidentOutcomeResponse,
     IncidentResponse,
     InvestigationCreate,
+    InvestigationJobResponse,
     InvestigationResponse,
     LoginRequest,
     OrganizationResponse,
     ProjectCreate,
+    ProjectInvitationAccept,
+    ProjectInvitationCreate,
+    ProjectInvitationResponse,
+    ProjectMembershipResponse,
     ProjectResponse,
     RegisterRequest,
     RemediationCreate,
@@ -67,6 +88,7 @@ from backend.services.assumptions import (
     create_remediation,
     transition_assumption,
 )
+from backend.services.authorization import project_role, require_project_role, visible_project_ids
 from backend.services.evidence import record_untrusted_evidence
 from backend.services.experience_memory import retain_outcome
 from backend.services.investigation import run_investigation
@@ -75,6 +97,7 @@ from backend.services.verifier import verify_remediation
 
 router = APIRouter(prefix="/api/v1")
 logger = logging.getLogger(__name__)
+alert_bearer = HTTPBearer(auto_error=False)
 
 
 def _assumption_response(db: Session, assumption: OperationalAssumption) -> AssumptionResponse:
@@ -137,9 +160,14 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse
 @router.post("/projects", response_model=ProjectResponse, status_code=201, tags=["projects"])
 def create_project(payload: ProjectCreate, user: User = Depends(current_user),
                    db: Session = Depends(get_db)) -> Project:
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Organization administrator role required")
     project = Project(organization_id=user.organization_id, name=payload.name, slug=payload.slug)
     db.add(project)
     try:
+        db.flush()
+        db.add(ProjectMembership(organization_id=user.organization_id, project_id=project.id,
+                                 user_id=user.id, role="project_admin"))
         db.commit()
         db.refresh(project)
         return project
@@ -150,13 +178,282 @@ def create_project(payload: ProjectCreate, user: User = Depends(current_user),
 
 @router.get("/projects", response_model=list[ProjectResponse], tags=["projects"])
 def list_projects(user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[Project]:
-    return list(db.scalars(select(Project).where(Project.organization_id == user.organization_id)
+    return list(db.scalars(select(Project).where(Project.organization_id == user.organization_id,
+                                                  Project.id.in_(visible_project_ids(db, user)))
                            .order_by(Project.name)))
+
+
+@router.get("/projects/{project_id}/members", response_model=list[ProjectMembershipResponse], tags=["team"])
+def list_project_members(project_id: UUID, user: User = Depends(current_user),
+                         db: Session = Depends(get_db)) -> list[ProjectMembershipResponse]:
+    require_project_role(db, user, project_id, "project_admin")
+    rows = db.execute(select(ProjectMembership, User.email).join(User, User.id == ProjectMembership.user_id)
+                      .where(ProjectMembership.organization_id == user.organization_id,
+                             ProjectMembership.project_id == project_id)
+                      .order_by(User.email))
+    return [ProjectMembershipResponse(user_id=m.user_id, email=email, project_id=project_id, role=m.role)
+            for m, email in rows]
+
+
+@router.post("/projects/{project_id}/invitations", response_model=ProjectInvitationResponse,
+             status_code=201, tags=["team"])
+def create_project_invitation(project_id: UUID, payload: ProjectInvitationCreate,
+                              user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    require_project_role(db, user, project_id, "project_admin")
+    if payload.project_id != project_id:
+        raise HTTPException(status_code=422, detail="Invitation project does not match route")
+    if db.scalar(select(ProjectInvitation.id).where(
+        ProjectInvitation.project_id == project_id, ProjectInvitation.email == str(payload.email).lower(),
+        ProjectInvitation.accepted_at.is_(None), ProjectInvitation.expires_at > datetime.now(timezone.utc),
+    )):
+        raise HTTPException(status_code=409, detail="An active invitation already exists for this email")
+    token = secrets.token_urlsafe(36)
+    invitation = ProjectInvitation(
+        organization_id=user.organization_id, project_id=project_id,
+        email=str(payload.email).lower(), role=payload.role,
+        token_hash=hashlib.sha256(token.encode()).hexdigest(),
+        expires_at=datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=7),
+        created_by=user.id,
+    )
+    db.add(invitation)
+    db.commit()
+    db.refresh(invitation)
+    # The token is returned once for delivery by an organization's approved channel.
+    return {"id": invitation.id, "email": invitation.email, "role": invitation.role,
+            "project_id": project_id, "invitation_token": token, "expires_at": invitation.expires_at}
+
+
+@router.post("/invitations/accept", status_code=204, tags=["team"])
+def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = Depends(get_db)) -> None:
+    token_hash = hashlib.sha256(payload.invitation_token.encode()).hexdigest()
+    invitation = db.scalar(select(ProjectInvitation).where(
+        ProjectInvitation.token_hash == token_hash,
+        ProjectInvitation.accepted_at.is_(None),
+        ProjectInvitation.expires_at > datetime.now(timezone.utc),
+    ).with_for_update())
+    if invitation is None:
+        raise HTTPException(status_code=404, detail="Invitation is invalid, expired, or already accepted")
+    user = db.scalar(select(User).where(User.organization_id == invitation.organization_id,
+                                        User.email == invitation.email).with_for_update())
+    if user is None:
+        user = User(organization_id=invitation.organization_id, email=invitation.email,
+                    password_hash=hash_password(payload.password), role="member")
+        db.add(user)
+        db.flush()
+    membership = ProjectMembership(organization_id=invitation.organization_id,
+                                   project_id=invitation.project_id, user_id=user.id,
+                                   role=invitation.role)
+    db.add(membership)
+    invitation.accepted_at = datetime.now(timezone.utc)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="User already has access to this project") from exc
+
+
+@router.post("/alert-ingest-keys", response_model=AlertIngestKeyResponse,
+             status_code=201, tags=["alerts"])
+def create_alert_ingest_key(payload: AlertIngestKeyCreate, user: User = Depends(current_user),
+                            db: Session = Depends(get_db)) -> dict:
+    require_project_role(db, user, payload.project_id, "project_admin")
+    raw_key = "tl_alert_" + secrets.token_urlsafe(36)
+    record = AlertIngestKey(organization_id=user.organization_id, project_id=payload.project_id,
+                            name=payload.name, key_hash=hashlib.sha256(raw_key.encode()).hexdigest(),
+                            created_by=user.id)
+    db.add(record)
+    try:
+        db.commit()
+        db.refresh(record)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="An ingest key with this name already exists") from exc
+    return {"id": record.id, "project_id": record.project_id, "name": record.name,
+            "ingest_key": raw_key, "created_at": record.created_at}
+
+
+@router.delete("/alert-ingest-keys/{key_id}", status_code=204, tags=["alerts"])
+def revoke_alert_ingest_key(key_id: UUID, user: User = Depends(current_user),
+                            db: Session = Depends(get_db)) -> None:
+    record = db.scalar(select(AlertIngestKey).where(
+        AlertIngestKey.id == key_id, AlertIngestKey.organization_id == user.organization_id,
+    ).with_for_update())
+    if record is None:
+        raise HTTPException(status_code=404, detail="Alert ingest key not found")
+    require_project_role(db, user, record.project_id, "project_admin")
+    record.revoked_at = datetime.now(timezone.utc)
+    db.commit()
+
+
+@router.post("/alerts/ingest", response_model=AlertResponse, status_code=202, tags=["alerts"])
+def ingest_alert(payload: AlertIngestCreate,
+                 credentials: HTTPAuthorizationCredentials | None = Depends(alert_bearer),
+                 db: Session = Depends(get_db)) -> Alert:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Alert ingest bearer key required")
+    token_hash = hashlib.sha256(credentials.credentials.encode()).hexdigest()
+    key = db.scalar(select(AlertIngestKey).where(
+        AlertIngestKey.key_hash == token_hash, AlertIngestKey.revoked_at.is_(None),
+    ))
+    if key is None:
+        raise HTTPException(status_code=401, detail="Invalid or revoked alert ingest key")
+    component = db.scalar(select(Component).where(
+        Component.id == payload.component_id, Component.project_id == key.project_id,
+        Component.organization_id == key.organization_id,
+    ))
+    if component is None:
+        raise HTTPException(status_code=404, detail="Component is outside this ingest key's project")
+    existing = db.scalar(select(Alert).where(
+        Alert.organization_id == key.organization_id, Alert.provider == key.name,
+        Alert.external_id == payload.external_id,
+    ).with_for_update())
+    now = datetime.now(timezone.utc)
+    if existing:
+        existing.occurrence_count += 1
+        existing.last_seen_at = now
+        existing.payload = payload.payload
+        if existing.status == "resolved":
+            existing.status = "active"
+            existing.incident_id = None
+        db.commit()
+        db.refresh(existing)
+        return existing
+
+    correlated = db.scalar(select(Alert).where(
+        Alert.organization_id == key.organization_id, Alert.project_id == key.project_id,
+        Alert.component_id == component.id, Alert.fingerprint == payload.fingerprint,
+        Alert.status.in_(("active", "acknowledged")),
+    ).order_by(Alert.last_seen_at.desc()).limit(1).with_for_update())
+    incident = db.get(Incident, correlated.incident_id) if correlated and correlated.incident_id else None
+    if incident is None or incident.status == "resolved":
+        incident = Incident(
+            organization_id=key.organization_id, project_id=key.project_id,
+            title=payload.title, description=payload.description, status="open",
+            occurred_at=payload.starts_at or now,
+        )
+        db.add(incident)
+        db.flush()
+    record = Alert(
+        organization_id=key.organization_id, project_id=key.project_id,
+        component_id=component.id, incident_id=incident.id, provider=key.name,
+        external_id=payload.external_id, fingerprint=payload.fingerprint,
+        title=payload.title, description=payload.description, severity=payload.severity,
+        status="active", occurrence_count=1, payload=payload.payload,
+        last_seen_at=now,
+    )
+    db.add(record)
+    if correlated:
+        correlated.last_seen_at = now
+    try:
+        db.commit()
+        db.refresh(record)
+        return record
+    except IntegrityError:
+        # Provider retry raced another delivery. Re-read the idempotency row.
+        db.rollback()
+        winner = db.scalar(select(Alert).where(
+            Alert.organization_id == key.organization_id, Alert.provider == key.name,
+            Alert.external_id == payload.external_id,
+        ).with_for_update())
+        if winner is None:
+            raise HTTPException(status_code=503, detail="Alert ingestion conflicted; retry safely")
+        winner.occurrence_count += 1
+        winner.last_seen_at = now
+        db.commit()
+        db.refresh(winner)
+        return winner
+
+
+@router.get("/alerts", response_model=list[AlertResponse], tags=["alerts"])
+def list_alerts(project_id: UUID, user: User = Depends(current_user),
+                db: Session = Depends(get_db)) -> list[Alert]:
+    project_role(db, user, project_id)
+    return list(db.scalars(select(Alert).where(
+        Alert.organization_id == user.organization_id, Alert.project_id == project_id,
+    ).order_by(Alert.last_seen_at.desc()).limit(200)))
+
+
+@router.post("/alerts/{alert_id}/{action}", response_model=AlertResponse, tags=["alerts"])
+def update_alert(alert_id: UUID, action: str, user: User = Depends(current_user),
+                 db: Session = Depends(get_db)) -> Alert:
+    if action not in {"acknowledge", "resolve", "reopen"}:
+        raise HTTPException(status_code=404, detail="Unsupported alert action")
+    alert = db.scalar(select(Alert).where(Alert.id == alert_id,
+                                          Alert.organization_id == user.organization_id).with_for_update())
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    require_project_role(db, user, alert.project_id, "engineer")
+    if action == "acknowledge":
+        alert.status = "acknowledged"
+        alert.acknowledged_by = user.id
+    elif action == "resolve":
+        alert.status = "resolved"
+    else:
+        alert.status = "active"
+    db.commit()
+    db.refresh(alert)
+    return alert
+
+
+@router.get("/follow-ups", response_model=list[FollowUpResponse], tags=["follow-ups"])
+def list_followups(project_id: UUID, user: User = Depends(current_user),
+                   db: Session = Depends(get_db)) -> list[FollowUp]:
+    project_role(db, user, project_id)
+    return list(db.scalars(select(FollowUp).where(
+        FollowUp.organization_id == user.organization_id, FollowUp.project_id == project_id,
+    ).order_by(FollowUp.status, FollowUp.due_at.nulls_last(), FollowUp.created_at.desc()).limit(500)))
+
+
+@router.post("/follow-ups", response_model=FollowUpResponse, status_code=201, tags=["follow-ups"])
+def create_followup(payload: FollowUpCreate, user: User = Depends(current_user),
+                    db: Session = Depends(get_db)) -> FollowUp:
+    incident = db.scalar(select(Incident).where(
+        Incident.id == payload.incident_id, Incident.organization_id == user.organization_id,
+    ))
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    require_project_role(db, user, incident.project_id, "engineer")
+    if (payload.assignee_id
+        and db.scalar(select(ProjectMembership.id).where(
+            ProjectMembership.project_id == incident.project_id,
+            ProjectMembership.user_id == payload.assignee_id,
+        )) is None
+        and not db.scalar(select(User.id).where(
+            User.id == payload.assignee_id,
+            User.organization_id == user.organization_id,
+            User.role == "admin",
+        ))):
+        raise HTTPException(status_code=422, detail="Assignee must belong to the project")
+    followup = FollowUp(organization_id=user.organization_id, project_id=incident.project_id,
+                        incident_id=incident.id, title=payload.title, description=payload.description,
+                        assignee_id=payload.assignee_id, due_at=payload.due_at, created_by=user.id)
+    db.add(followup)
+    db.commit()
+    db.refresh(followup)
+    return followup
+
+
+@router.patch("/follow-ups/{followup_id}", response_model=FollowUpResponse, tags=["follow-ups"])
+def update_followup(followup_id: UUID, payload: FollowUpUpdate, user: User = Depends(current_user),
+                    db: Session = Depends(get_db)) -> FollowUp:
+    followup = db.scalar(select(FollowUp).where(
+        FollowUp.id == followup_id, FollowUp.organization_id == user.organization_id,
+    ).with_for_update())
+    if followup is None:
+        raise HTTPException(status_code=404, detail="Follow-up not found")
+    require_project_role(db, user, followup.project_id, "engineer")
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(followup, key, value)
+    followup.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(followup)
+    return followup
 
 
 @router.post("/incidents", response_model=IncidentResponse, status_code=201, tags=["incidents"])
 def create_incident(payload: IncidentCreate, user: User = Depends(current_user),
                     db: Session = Depends(get_db)) -> Incident:
+    require_project_role(db, user, payload.project_id, "engineer")
     project = db.scalar(select(Project).where(Project.id == payload.project_id,
                                                Project.organization_id == user.organization_id))
     if project is None:
@@ -172,7 +469,8 @@ def create_incident(payload: IncidentCreate, user: User = Depends(current_user),
 
 @router.get("/incidents", response_model=list[IncidentResponse], tags=["incidents"])
 def list_incidents(user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[Incident]:
-    return list(db.scalars(select(Incident).where(Incident.organization_id == user.organization_id)
+    return list(db.scalars(select(Incident).where(Incident.organization_id == user.organization_id,
+                                                   Incident.project_id.in_(visible_project_ids(db, user)))
                            .order_by(Incident.created_at.desc()).limit(100)))
 
 
@@ -215,6 +513,7 @@ def resolve_incident(incident_id: UUID, payload: IncidentOutcomeCreate,
     ).with_for_update())
     if incident is None:
         raise HTTPException(status_code=404, detail="Incident not found")
+    require_project_role(db, user, incident.project_id, "engineer")
     if incident.status == "resolved":
         raise HTTPException(status_code=409, detail="Incident is already resolved")
     component = db.scalar(select(Component).where(
@@ -246,7 +545,8 @@ def resolve_incident(incident_id: UUID, payload: IncidentOutcomeCreate,
 @router.get("/outcomes", response_model=list[IncidentOutcomeResponse], tags=["memory"])
 def list_outcomes(user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[IncidentOutcome]:
     return list(db.scalars(select(IncidentOutcome).where(
-        IncidentOutcome.organization_id == user.organization_id
+        IncidentOutcome.organization_id == user.organization_id,
+        IncidentOutcome.project_id.in_(visible_project_ids(db, user)),
     ).order_by(IncidentOutcome.confirmed_at.desc()).limit(200)))
 
 
@@ -258,6 +558,7 @@ def retry_outcome_retention(outcome_id: UUID, user: User = Depends(current_user)
     ).with_for_update())
     if record is None:
         raise HTTPException(status_code=404, detail="Outcome not found")
+    require_project_role(db, user, record.project_id, "engineer")
     if record.memory_status == "retained":
         return record
     _retain_outcome(db, record)
@@ -285,6 +586,7 @@ def recall_memory(payload: dict, user: User = Depends(current_user), db: Session
 @router.post("/components", response_model=ComponentResponse, status_code=201, tags=["components"])
 def create_component(payload: ComponentCreate, user: User = Depends(current_user),
                      db: Session = Depends(get_db)) -> Component:
+    require_project_role(db, user, payload.project_id, "engineer")
     project = db.scalar(select(Project).where(Project.id == payload.project_id,
                                                Project.organization_id == user.organization_id))
     if project is None:
@@ -302,19 +604,29 @@ def create_component(payload: ComponentCreate, user: User = Depends(current_user
 
 @router.get("/components", response_model=list[ComponentResponse], tags=["components"])
 def list_components(user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[Component]:
-    return list(db.scalars(select(Component).where(Component.organization_id == user.organization_id)
+    return list(db.scalars(select(Component).where(Component.organization_id == user.organization_id,
+                                                    Component.project_id.in_(visible_project_ids(db, user)))
                            .order_by(Component.name)))
 
 
 @router.post("/evidence", response_model=EvidenceResponse, status_code=201, tags=["evidence"])
 def create_evidence(payload: EvidenceCreate, user: User = Depends(current_user),
                     db: Session = Depends(get_db)) -> EvidenceRecord:
-    if payload.incident_id and db.scalar(select(Incident.id).where(
-            Incident.id == payload.incident_id, Incident.organization_id == user.organization_id)) is None:
+    incident = db.scalar(select(Incident).where(
+        Incident.id == payload.incident_id, Incident.organization_id == user.organization_id
+    )) if payload.incident_id else None
+    if payload.incident_id and incident is None:
         raise HTTPException(status_code=404, detail="Incident not found")
-    if payload.component_id and db.scalar(select(Component.id).where(
-            Component.id == payload.component_id, Component.organization_id == user.organization_id)) is None:
+    component = db.scalar(select(Component).where(
+        Component.id == payload.component_id, Component.organization_id == user.organization_id
+    )) if payload.component_id else None
+    if payload.component_id and component is None:
         raise HTTPException(status_code=404, detail="Component not found")
+    scoped_project_id = component.project_id if component else incident.project_id if incident else None
+    if incident and component and incident.project_id != component.project_id:
+        raise HTTPException(status_code=422, detail="Evidence incident and service must share a project")
+    if scoped_project_id:
+        require_project_role(db, user, scoped_project_id, "engineer")
     record = record_untrusted_evidence(
         db, organization_id=user.organization_id,
         component_id=payload.component_id, provider=payload.provider,
@@ -330,7 +642,12 @@ def create_evidence(payload: EvidenceCreate, user: User = Depends(current_user),
 
 @router.get("/evidence", response_model=list[EvidenceResponse], tags=["evidence"])
 def list_evidence(user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[EvidenceRecord]:
-    return list(db.scalars(select(EvidenceRecord).where(EvidenceRecord.organization_id == user.organization_id)
+    projects = visible_project_ids(db, user)
+    return list(db.scalars(select(EvidenceRecord).where(
+        EvidenceRecord.organization_id == user.organization_id,
+        (EvidenceRecord.component_id.in_(select(Component.id).where(Component.project_id.in_(projects))) |
+         EvidenceRecord.incident_id.in_(select(Incident.id).where(Incident.project_id.in_(projects)))),
+    )
                            .order_by(EvidenceRecord.observed_at.desc()).limit(200)))
 
 
@@ -339,6 +656,7 @@ def list_evidence(user: User = Depends(current_user), db: Session = Depends(get_
 def create_architecture_event(payload: ArchitectureEventCreate,
                               user: User = Depends(current_user),
                               db: Session = Depends(get_db)) -> ArchitectureEvent:
+    require_project_role(db, user, payload.project_id, "engineer")
     event = append_event(
         db, organization_id=user.organization_id, project_id=payload.project_id,
         component_id=payload.component_id,
@@ -376,6 +694,12 @@ def architecture_state(
     known_at: datetime | None = None,
     user: User = Depends(current_user), db: Session = Depends(get_db),
 ) -> ArchitectureStateResponse:
+    component = db.scalar(select(Component).where(
+        Component.id == component_id, Component.organization_id == user.organization_id,
+    ))
+    if component is None:
+        raise HTTPException(status_code=404, detail="Component not found")
+    project_role(db, user, component.project_id)
     scope = ArchitectureScope(environment=environment, region=region)
     if any(value is not None and (value.tzinfo is None or value.utcoffset() is None)
            for value in (valid_time, known_at)):
@@ -403,6 +727,7 @@ def list_architecture_events(
     ))
     if component is None:
         raise HTTPException(status_code=404, detail="Component not found")
+    project_role(db, user, component.project_id)
     query = select(ArchitectureEvent).where(
         ArchitectureEvent.organization_id == user.organization_id,
         ArchitectureEvent.component_id == component_id,
@@ -417,6 +742,7 @@ def list_architecture_events(
 def create_remediation_api(payload: RemediationCreate,
                            user: User = Depends(current_user),
                            db: Session = Depends(get_db)) -> Remediation:
+    require_project_role(db, user, payload.project_id, "engineer")
     remediation = create_remediation(
         db, organization_id=user.organization_id, project_id=payload.project_id,
         title=payload.title, strategy=payload.strategy,
@@ -451,6 +777,7 @@ def search_remediations(
     ))
     if component is None:
         raise HTTPException(status_code=404, detail="Component not found")
+    project_role(db, user, project_id)
 
     query = select(Remediation).where(
         Remediation.organization_id == user.organization_id,
@@ -545,6 +872,12 @@ def assumption_lifecycle(assumption_id: UUID, user: User = Depends(current_user)
              status_code=201, tags=["verification"])
 def verify_api(payload: VerificationRequest, user: User = Depends(current_user),
                db: Session = Depends(get_db)) -> VerificationResult:
+    component = db.scalar(select(Component).where(
+        Component.id == payload.component_id, Component.organization_id == user.organization_id,
+    ))
+    if component is None:
+        raise HTTPException(status_code=404, detail="Component not found")
+    require_project_role(db, user, component.project_id, "engineer")
     result = verify_remediation(
         db, organization_id=user.organization_id, actor=user,
         remediation_id=payload.remediation_id, component_id=payload.component_id,
@@ -580,6 +913,7 @@ def investigate_incident(incident_id: UUID, payload: InvestigationCreate,
     ))
     if incident is None:
         raise HTTPException(status_code=404, detail="Incident not found")
+    require_project_role(db, user, incident.project_id, "engineer")
     component = db.scalar(select(Component.id).where(
         Component.id == payload.component_id,
         Component.organization_id == user.organization_id,
@@ -614,6 +948,47 @@ def investigate_incident(incident_id: UUID, payload: InvestigationCreate,
         raise HTTPException(status_code=503, detail="Investigation could not be completed") from exc
 
 
+@router.post("/incidents/{incident_id}/investigation-jobs", response_model=InvestigationJobResponse,
+             status_code=202, tags=["investigations"])
+def enqueue_investigation(incident_id: UUID, payload: InvestigationCreate,
+                          user: User = Depends(current_user),
+                          db: Session = Depends(get_db)) -> InvestigationJob:
+    incident = db.scalar(select(Incident).where(
+        Incident.id == incident_id, Incident.organization_id == user.organization_id,
+    ))
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    require_project_role(db, user, incident.project_id, "engineer")
+    component = db.scalar(select(Component.id).where(
+        Component.id == payload.component_id, Component.organization_id == user.organization_id,
+        Component.project_id == incident.project_id,
+    ))
+    if component is None:
+        raise HTTPException(status_code=404, detail="Component not found")
+    job = InvestigationJob(
+        organization_id=user.organization_id, project_id=incident.project_id,
+        incident_id=incident_id, component_id=payload.component_id, actor_user_id=user.id,
+        request=payload.model_dump(mode="json"), status="queued", attempts=0,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+@router.get("/investigation-jobs/{job_id}", response_model=InvestigationJobResponse,
+            tags=["investigations"])
+def get_investigation_job(job_id: UUID, user: User = Depends(current_user),
+                          db: Session = Depends(get_db)) -> InvestigationJob:
+    job = db.scalar(select(InvestigationJob).where(
+        InvestigationJob.id == job_id, InvestigationJob.organization_id == user.organization_id,
+    ))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Investigation job not found")
+    project_role(db, user, job.project_id)
+    return job
+
+
 @router.get("/incidents/{incident_id}/investigations", response_model=list[InvestigationResponse],
             tags=["investigations"])
 def list_investigations(incident_id: UUID, user: User = Depends(current_user),
@@ -622,6 +997,8 @@ def list_investigations(incident_id: UUID, user: User = Depends(current_user),
         Incident.id == incident_id, Incident.organization_id == user.organization_id,
     )) is None:
         raise HTTPException(status_code=404, detail="Incident not found")
+    incident = db.get(Incident, incident_id)
+    project_role(db, user, incident.project_id)
     return list(db.scalars(select(InvestigationRun).where(
         InvestigationRun.organization_id == user.organization_id,
         InvestigationRun.incident_id == incident_id,
@@ -638,6 +1015,7 @@ def get_investigation(investigation_id: UUID, user: User = Depends(current_user)
     ))
     if run is None:
         raise HTTPException(status_code=404, detail="Investigation not found")
+    project_role(db, user, run.project_id)
     return run
 
 
@@ -654,6 +1032,7 @@ def component_telemetry(
     ))
     if component is None:
         raise HTTPException(status_code=404, detail="Component not found")
+    project_role(db, user, component.project_id)
     try:
         return query_component_telemetry(
             organization_id=user.organization_id, component=component, start=start, end=end,

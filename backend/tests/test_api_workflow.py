@@ -136,3 +136,76 @@ def test_confirmed_resolution_is_durable_and_memory_retention_is_tenant_scoped(p
     other_token = client.post("/api/v1/auth/login", json={"organization_slug": other_slug,
         "email": "other@example.com", "password": "a-long-test-password-456"}).json()["access_token"]
     assert client.get("/api/v1/outcomes", headers={"Authorization": f"Bearer {other_token}"}).json() == []
+
+
+def test_alert_correlation_followups_project_invites_and_investigation_queue(postgres_api) -> None:
+    client, _ = postgres_api
+    slug = f"ops-{uuid4().hex[:10]}"
+    email = f"admin-{uuid4().hex[:8]}@example.com"
+    assert client.post("/api/v1/auth/register", json={
+        "organization_name": "Ops", "organization_slug": slug,
+        "email": email, "password": "a-long-test-password-123",
+    }).status_code == 201
+    token = client.post("/api/v1/auth/login", json={
+        "organization_slug": slug, "email": email, "password": "a-long-test-password-123",
+    }).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    project = client.post("/api/v1/projects", headers=headers,
+                          json={"name": "Orders", "slug": "orders"}).json()
+    component = client.post("/api/v1/components", headers=headers, json={
+        "project_id": project["id"], "external_id": "orders-api", "name": "orders-api",
+        "kind": "service", "environment": "test",
+    }).json()
+    assert client.get("/api/v1/projects", headers=headers).json()[0]["id"] == project["id"]
+
+    invitation_path = f"/api/v1/projects/{project['id']}/invitations"
+    assert client.post(invitation_path, headers={"Authorization": "Bearer invalid"}, json={}).status_code == 401
+    invitation = client.post(invitation_path, headers=headers, json={
+        "project_id": project["id"], "email": "engineer@example.com", "role": "engineer",
+    })
+    assert invitation.status_code == 201, invitation.text
+    assert client.post("/api/v1/invitations/accept", json={
+        "invitation_token": invitation.json()["invitation_token"],
+        "password": "another-long-test-password-456",
+    }).status_code == 204
+    engineer_token = client.post("/api/v1/auth/login", json={
+        "organization_slug": slug, "email": "engineer@example.com",
+        "password": "another-long-test-password-456",
+    }).json()["access_token"]
+    engineer_headers = {"Authorization": f"Bearer {engineer_token}"}
+    assert client.get("/api/v1/projects", headers=engineer_headers).json()[0]["id"] == project["id"]
+
+    key = client.post("/api/v1/alert-ingest-keys", headers=headers,
+                      json={"project_id": project["id"], "name": "test-provider"})
+    assert key.status_code == 201, key.text
+    ingest_headers = {"Authorization": f"Bearer {key.json()['ingest_key']}"}
+    alert = {"external_id": "alert-1", "component_id": component["id"],
+             "fingerprint": "connection-exhaustion", "title": "Connection pool high",
+             "severity": "critical", "payload": {"fixture": True}}
+    first = client.post("/api/v1/alerts/ingest", headers=ingest_headers, json=alert)
+    assert first.status_code == 202, first.text
+    correlated = client.post("/api/v1/alerts/ingest", headers=ingest_headers, json={
+        **alert, "external_id": "alert-2", "title": "Connection pool still high",
+    })
+    assert correlated.status_code == 202, correlated.text
+    assert correlated.json()["incident_id"] == first.json()["incident_id"]
+    duplicate = client.post("/api/v1/alerts/ingest", headers=ingest_headers, json=alert)
+    assert duplicate.json()["id"] == first.json()["id"]
+    assert duplicate.json()["occurrence_count"] == 2
+    assert len(client.get(f"/api/v1/alerts?project_id={project['id']}", headers=headers).json()) == 2
+
+    followup = client.post("/api/v1/follow-ups", headers=engineer_headers, json={
+        "incident_id": first.json()["incident_id"], "title": "Review connection limits",
+    })
+    assert followup.status_code == 201, followup.text
+    changed = client.patch(f"/api/v1/follow-ups/{followup.json()['id']}", headers=engineer_headers,
+                           json={"status": "in_progress"})
+    assert changed.status_code == 200 and changed.json()["status"] == "in_progress"
+
+    job = client.post(f"/api/v1/incidents/{first.json()['incident_id']}/investigation-jobs",
+                      headers=engineer_headers, json={"component_id": component["id"],
+                      "environment": "test", "query": "connection pool"})
+    assert job.status_code == 202, job.text
+    assert job.json()["status"] == "queued"
+    assert client.get(f"/api/v1/investigation-jobs/{job.json()['id']}",
+                      headers=engineer_headers).json()["status"] == "queued"
