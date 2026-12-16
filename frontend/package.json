@@ -3,7 +3,35 @@
   "private": true,
   "version": "2.0.0",
   "type": "module",
-  "scripts": {"dev": "vite --host 0.0.0.0", "build": "tsc -b && vite build", "test": "vitest run"},
-  "dependencies": {"@vitejs/plugin-react": "latest", "vite": "latest", "react": "latest", "react-dom": "latest", "lucide-react": "^0.468.0"},
-  "devDependencies": {"typescript": "latest", "vitest": "latest", "jsdom": "latest", "@testing-library/react": "^16.1.0", "@testing-library/jest-dom": "^6.6.0", "@types/react": "latest", "@types/react-dom": "latest"}
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "tsc -b && vite build",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@vitejs/plugin-react": "latest",
+    "class-variance-authority": "^0.7.1",
+    "cn": "^0.5.2",
+    "lucide-react": "^0.468.0",
+    "react": "latest",
+    "react-dom": "latest",
+    "shadcn": "^4.24.1",
+    "shiki": "^4.6.1",
+    "tw-animate-css": "^1.5.0",
+    "vite": "latest"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/jest-dom": "^6.6.0",
+    "@testing-library/react": "^16.1.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "jsdom": "latest",
+    "tailwindcss": "^4.3.5",
+    "typescript": "latest",
+    "vitest": "latest"
+  }
 }
