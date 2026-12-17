@@ -106,6 +106,10 @@ export async function apiRequest<T>(path: string, token?: string, init: RequestI
   }
   if (!response.ok) {
     let detail = `Request failed (${response.status})`
+    const contentType = response.headers.get('content-type') ?? ''
+    if ([502, 503, 504].includes(response.status) && !contentType.includes('application/json')) {
+      detail = `TraceLens backend is temporarily unavailable (HTTP ${response.status}). Check BACKEND_ORIGIN and the Railway backend health.`
+    }
     try {
       const body = await response.json() as { detail?: string }
       if (body.detail) detail = body.detail
