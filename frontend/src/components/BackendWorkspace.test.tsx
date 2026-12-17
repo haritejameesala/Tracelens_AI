@@ -93,6 +93,14 @@ describe('authenticated TraceLens workflow', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Experience memory' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Architecture' }))
     expect(screen.getByRole('heading', { level: 1, name: 'Architecture' })).toBeTruthy()
+    for (const page of [
+      'Overview', 'Incidents', 'Alerts', 'Follow-ups', 'Services', 'Architecture',
+      'Evidence', 'Telemetry', 'Investigations', 'Experience memory', 'Post-mortems',
+      'Reports', 'Team & settings',
+    ]) {
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${page}`) }))
+      expect(screen.getByRole('heading', { level: 1, name: page })).toBeTruthy()
+    }
     fireEvent.click(screen.getByRole('button', { name: 'Search workspace' }))
     const search = screen.getByRole('textbox', { name: 'Search incidents and services' })
     fireEvent.change(search, { target: { value: 'Connection exhaustion' } })
