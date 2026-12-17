@@ -9,9 +9,11 @@ from typing import Any, Protocol
 from uuid import UUID
 
 import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from backend.config import get_settings
-from backend.models import Component
+from backend.models import Component, EvidenceRecord
 
 
 class TelemetryAdapter(Protocol):
@@ -53,6 +55,20 @@ class ObservabilityAdapter:
                       "region": component.region, "start": start.isoformat(), "end": end.isoformat()},
             "sources": {},
         }
+        # Grafana is a visualization layer; the queried evidence below still comes
+        # from Prometheus, Tempo, and Loki. Return a useful scoped link when configured.
+        grafana_url = getattr(settings, "grafana_url", None)
+        if grafana_url:
+            from urllib.parse import urlencode
+            dashboard_uid = getattr(settings, "grafana_dashboard_uid", None)
+            dashboard = f"/d/{dashboard_uid}" if dashboard_uid else ""
+            results["grafana"] = {
+                "status": "link_available", "dashboard_url":
+                    f"{grafana_url.rstrip('/')}{dashboard}?{urlencode({'var-service': component.external_id, 'var-environment': component.environment, 'var-region': component.region or '', 'var-organization_id': str(organization_id), 'from': int(start_epoch * 1000), 'to': int(end_epoch * 1000)})}",
+                "data_source": "visualization_only",
+            }
+        else:
+            results["grafana"] = {"status": "not_configured", "data_source": "visualization_only"}
         if settings.prometheus_url:
             selectors = (f"tracelens_organization_id={org},service_name={service},"
                          f"deployment_environment_name={environment},cloud_region={region}")
@@ -157,7 +173,8 @@ class SyntheticTelemetryAdapter:
 
 def query_component_telemetry(*, organization_id: UUID, component: Component,
                               start: datetime | None = None, end: datetime | None = None,
-                              adapter: TelemetryAdapter | None = None) -> dict[str, Any]:
+                              adapter: TelemetryAdapter | None = None,
+                              db: Session | None = None) -> dict[str, Any]:
     upper = end or datetime.now(timezone.utc)
     lower = start or upper - timedelta(hours=1)
     if lower.tzinfo is None or upper.tzinfo is None or lower >= upper:
@@ -168,6 +185,36 @@ def query_component_telemetry(*, organization_id: UUID, component: Component,
             adapter = SyntheticTelemetryAdapter()
         else:
             adapter = ObservabilityAdapter()
-    return (adapter or ObservabilityAdapter()).query(
+    result = (adapter or ObservabilityAdapter()).query(
         organization_id=organization_id, component=component, start=lower, end=upper,
     )
+    if db is not None:
+        records = db.scalars(select(EvidenceRecord).where(
+            EvidenceRecord.organization_id == organization_id,
+            EvidenceRecord.component_id == component.id,
+            EvidenceRecord.provider == "otlp",
+            EvidenceRecord.evidence_type.in_(("telemetry.traces", "telemetry.metrics", "telemetry.logs")),
+            EvidenceRecord.observed_at >= lower,
+            EvidenceRecord.observed_at <= upper,
+        ).order_by(EvidenceRecord.observed_at.desc()).limit(500))
+        traces, metrics, logs = [], [], []
+        for evidence in records:
+            signal = evidence.source_metadata.get("signal")
+            item = {**evidence.payload, "evidence_id": str(evidence.id),
+                    "observed_at": evidence.observed_at.isoformat()}
+            if signal == "traces":
+                item["traceID"] = evidence.payload.get("data", {}).get("traceId")
+                traces.append(item)
+            elif signal == "metrics":
+                metrics.append(item)
+            elif signal == "logs":
+                logs.append(item)
+        for source, key, items in (("tempo", "traces", traces),
+                                   ("prometheus", "metrics", metrics),
+                                   ("loki", "streams", logs)):
+            result["sources"][source].setdefault(key, []).extend(items)
+            if items and result["sources"][source]["status"] == "not_configured":
+                result["sources"][source]["status"] = "connected"
+        result["sources"]["otlp"] = {"status": "connected" if traces or metrics or logs else "empty",
+                                      "traces": traces, "metrics": metrics, "logs": logs}
+    return result

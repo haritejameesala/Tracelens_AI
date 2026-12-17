@@ -1,13 +1,18 @@
-from fastapi import FastAPI
+import logging
+from secrets import compare_digest
+
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from backend.api import router
 from backend.config import get_settings
-from backend.database import engine
+from backend.database import engine, get_db
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 app = FastAPI(title=settings.app_name, version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
@@ -17,6 +22,36 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 app.include_router(router)
+
+@app.post("/v1/{signal}", tags=["telemetry"])
+@app.post("/api/v1/otlp/v1/{signal}", tags=["telemetry"], include_in_schema=False)
+async def ingest_otlp(signal: str, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Accept and persist OTLP/HTTP JSON exports."""
+    from backend.services.otlp import persist_otlp
+    try:
+        ingest_token = settings.otlp_ingest_token
+        if ingest_token:
+            authorization = request.headers.get("authorization", "")
+            scheme, _, supplied = authorization.partition(" ")
+            if scheme.lower() != "bearer" or not compare_digest(
+                supplied, ingest_token.get_secret_value(),
+            ):
+                raise HTTPException(status_code=401, detail="Invalid OTLP ingest credentials")
+        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if content_type != "application/json":
+            raise HTTPException(status_code=415, detail="OTLP/HTTP JSON requires application/json")
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise TypeError("OTLP body must be a JSON object")
+        count = persist_otlp(db, payload, signal)
+        return {"partialSuccess": {"rejectedSpans": 0, "errorMessage": ""}, "accepted": count}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except (ValueError, TypeError) as exc:
+        logger.warning("Rejected OTLP %s payload: %s", signal, exc)
+        raise HTTPException(status_code=400, detail=f"Invalid OTLP {signal} payload: {exc}") from exc
 
 # Export server spans over standard OTLP/HTTP when configured. The app remains
 # runnable offline and does not fabricate exported telemetry when no collector exists.

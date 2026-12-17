@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, TypedDict
 from uuid import UUID
@@ -29,6 +30,8 @@ from backend.services.experience_memory import recall_experiences, recall_local_
 from backend.services.telemetry import query_component_telemetry
 from backend.services.verifier import verify_remediation
 
+logger = logging.getLogger(__name__)
+
 
 class InvestigationState(TypedDict, total=False):
     db: Session
@@ -51,6 +54,7 @@ class HypothesisOutput(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     rationale: str = Field(min_length=1, max_length=2000)
     evidence_ids: list[str] = Field(default_factory=list, max_length=20)
+    telemetry_refs: list[str] = Field(default_factory=list, max_length=20)
 
 
 class InvestigationOutput(BaseModel):
@@ -58,6 +62,43 @@ class InvestigationOutput(BaseModel):
     summary: str = Field(min_length=1, max_length=3000)
     hypotheses: list[HypothesisOutput] = Field(default_factory=list, max_length=8)
     recommended_checks: list[str] = Field(default_factory=list, max_length=12)
+
+
+def _parse_investigation_output(content: str) -> InvestigationOutput:
+    """Normalize common JSON shape variations before strict schema validation."""
+    data = json.loads(content)
+    if not isinstance(data, dict):
+        raise TypeError("Investigation response must be a JSON object")
+
+    hypotheses = []
+    for item in data.get("hypotheses", []):
+        if not isinstance(item, dict):
+            continue
+        refs = item.get("evidence_ids", [])
+        telemetry_refs = item.get("telemetry_refs", [])
+        hypotheses.append({
+            "title": str(item.get("title", "")),
+            "rationale": str(item.get("rationale", "")),
+            "evidence_ids": refs if isinstance(refs, list) else [str(refs)],
+            "telemetry_refs": (telemetry_refs if isinstance(telemetry_refs, list)
+                               else [str(telemetry_refs)]),
+        })
+
+    checks = []
+    for item in data.get("recommended_checks", []):
+        if isinstance(item, str):
+            checks.append(item)
+        elif isinstance(item, dict):
+            value = next((item[key] for key in ("check", "description", "text", "title")
+                          if isinstance(item.get(key), str)), None)
+            if value is None:
+                value = json.dumps(item, sort_keys=True, default=str)
+            checks.append(value)
+    return InvestigationOutput.model_validate({
+        "summary": str(data.get("summary", "")),
+        "hypotheses": hypotheses,
+        "recommended_checks": checks,
+    })
 
 
 def _json_safe(value: Any) -> Any:
@@ -135,19 +176,21 @@ def _collect(state: InvestigationState) -> dict[str, Any]:
     else:
         query = query.order_by(Remediation.created_at.desc())
     candidates = list(db.scalars(query.limit(20)))
-    telemetry = query_component_telemetry(organization_id=org_id, component=component)
+    telemetry = query_component_telemetry(organization_id=org_id, component=component, db=db)
     telemetry_refs = [
-        f"prometheus:{item['name']}" for item in telemetry["sources"]["prometheus"].get("metrics", [])
+        f"prometheus:{item.get('name') or item.get('metric_name') or 'otlp'}"
+        for item in telemetry["sources"]["prometheus"].get("metrics", [])[:20]
     ]
     telemetry_refs.extend(
         f"tempo:{item.get('traceID', item.get('traceId', index))}"
-        for index, item in enumerate(telemetry["sources"]["tempo"].get("traces", []))
+        for index, item in enumerate(telemetry["sources"]["tempo"].get("traces", [])[:20])
         if isinstance(item, dict)
     )
     telemetry_refs.extend(
         f"loki:{index}" for index, _item in enumerate(
-            telemetry["sources"]["loki"].get("streams", []))
+            telemetry["sources"]["loki"].get("streams", [])[:20])
     )
+    telemetry_refs = list(dict.fromkeys(telemetry_refs))
     facts = {
         "incident": {"id": str(incident.id), "title": incident.title,
                      "description": incident.description, "occurred_at": incident.occurred_at.isoformat()},
@@ -186,10 +229,91 @@ def _recall_hindsight(state: InvestigationState) -> tuple[list[dict[str, Any]], 
         return local, "unavailable_local" if local else "unavailable"
 
 
+def _telemetry_prompt_summary(telemetry: dict[str, Any]) -> dict[str, Any]:
+    """Bound provider payloads before sending them to an external model."""
+    def compact_otlp_record(item: dict[str, Any]) -> dict[str, Any]:
+        record = {field: (str(item[field])[:160] if field == "timestamp" else item[field])
+                 for field in ("signal", "service_name", "timestamp", "trace_id",
+                               "metric_name", "severity_text", "evidence_id")
+                 if field in item}
+        attributes = item.get("attributes")
+        if isinstance(attributes, dict):
+            record["attributes"] = {str(key): str(value)[:50]
+                                    for key, value in list(attributes.items())[:3]}
+        data = item.get("data")
+        if isinstance(data, dict):
+            if isinstance(data.get("name"), str):
+                record["span_name"] = data["name"][:160]
+            if "body" in data:
+                record["body"] = str(data["body"])[:240]
+        return record
+
+    sources: dict[str, Any] = {}
+    for provider, source in telemetry.get("sources", {}).items():
+        compact = {key: value for key, value in source.items()
+                   if key not in {"traces", "metrics", "streams", "logs"}}
+        if provider == "prometheus":
+            compact["metrics"] = []
+            for item in source.get("metrics", [])[:5]:
+                if not isinstance(item, dict):
+                    continue
+                series = []
+                for sample in item.get("result", [])[:1]:
+                    if not isinstance(sample, dict):
+                        continue
+                    row = {"metric": sample.get("metric", {})}
+                    if "value" in sample:
+                        row["value"] = sample["value"]
+                    if "values" in sample:
+                        row["values"] = sample["values"][-2:]
+                    series.append(row)
+                compact["metrics"].append({"name": item.get("name"),
+                                           "status": item.get("status"), "result": series})
+        elif provider == "tempo":
+            compact["traces"] = [
+                {key: item.get(key) for key in
+                 ("traceID", "traceId", "rootServiceName", "rootTraceName", "startTimeUnixNano")
+                 if item.get(key) is not None}
+                for item in source.get("traces", [])[:4] if isinstance(item, dict)
+            ]
+        elif provider == "loki":
+            compact["streams"] = [
+                {"stream": item.get("stream"),
+                 "values": [[timestamp, str(message)[:80]]
+                            for timestamp, message in item.get("values", [])[:1]]}
+                for item in source.get("streams", [])[:2] if isinstance(item, dict)
+            ]
+        elif provider == "otlp":
+            for key in ("traces", "metrics", "logs"):
+                compact[key] = [
+                    compact_otlp_record(item)
+                    for item in source.get(key, [])[:3] if isinstance(item, dict)
+                ]
+        sources[provider] = compact
+    return {"scope": telemetry.get("scope"), "grafana": telemetry.get("grafana"),
+            "sources": sources}
+
+
+def _model_facts(facts: dict[str, Any]) -> dict[str, Any]:
+    evidence = [{key: item.get(key) for key in
+                 ("id", "type", "provider", "authority", "source_kind", "observed_at")}
+                | {"payload_summary": json.dumps(item.get("payload", {}), sort_keys=True,
+                                                  default=str)[:160]}
+                for item in facts.get("evidence", [])[:8]]
+    events = [{key: (str(item.get(key))[:300] if key == "note" else item.get(key))
+               for key in ("id", "event_kind", "valid_from", "evidence_id", "note")}
+              for item in facts.get("architecture_events", [])[:8]]
+    return {**facts, "evidence": evidence, "architecture_events": events,
+            "telemetry": _telemetry_prompt_summary(facts.get("telemetry", {}))}
+
+
 def _hypothesize(state: InvestigationState) -> dict[str, Any]:
     settings = get_settings()
     memories, memory_status = _recall_hindsight(state)
-    base = {"facts": state["facts"], "historical_memory": memories[:10]}
+    facts = _model_facts(state["facts"])
+    model_memories = [{"id": item.get("id"), "text": str(item.get("text", ""))[:300]}
+                      for item in memories[:3] if isinstance(item, dict)]
+    base = {"facts": facts, "historical_memory": model_memories}
     model_status = "evidence_only"
     hypotheses: list[dict[str, Any]] = []
     if settings.groq_api_key:
@@ -214,15 +338,15 @@ def _hypothesize(state: InvestigationState) -> dict[str, Any]:
                 )
                 response.raise_for_status()
                 content = response.json()["choices"][0]["message"]["content"]
-                parsed = InvestigationOutput.model_validate_json(content)
-                allowed_ids = ({item["id"] for item in state["facts"]["evidence"]}
-                               | set(state["facts"]["telemetry_refs"]))
+                parsed = _parse_investigation_output(content)
+                allowed_ids = ({item["id"] for item in facts["evidence"]}
+                               | set(facts["telemetry_refs"]))
                 checked = []
                 for item in parsed.hypotheses:
-                    refs = item.evidence_ids
+                    refs = list(dict.fromkeys(item.evidence_ids + item.telemetry_refs))
                     if not refs or any(ref not in allowed_ids for ref in refs):
                         continue
-                    checked.append(item.model_dump())
+                    checked.append({**item.model_dump(), "evidence_ids": refs})
                 hypotheses = checked
                 state_summary = parsed.summary
                 checks = parsed.recommended_checks
@@ -230,7 +354,16 @@ def _hypothesize(state: InvestigationState) -> dict[str, Any]:
                 return {"report": {"summary": state_summary, "hypotheses": hypotheses,
                                     "recommended_checks": checks, "ai_status": model_status,
                                     "memory_status": memory_status, "memory": memories[:10]}}
-            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                response = getattr(exc, "response", None)
+                status_code = response.status_code if response is not None else None
+                validation_errors = (exc.errors(include_input=False)
+                                     if hasattr(exc, "errors") else None)
+                logger.warning(
+                    "Groq investigation attempt failed: model=%s error=%s status=%s prompt_bytes=%s validation=%s",
+                    model, type(exc).__name__, status_code, len(prompt.encode("utf-8")),
+                    validation_errors,
+                )
                 continue
         model_status = "provider_unavailable"
     evidence_ids = ([item["id"] for item in state["facts"]["evidence"]]

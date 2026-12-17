@@ -92,7 +92,9 @@ def test_authenticated_tenant_scoped_project_incident_evidence_workflow(postgres
     telemetry = client.get(f"/api/v1/telemetry/components/{component.json()['id']}", headers=headers)
     assert telemetry.status_code == 200, telemetry.text
     assert telemetry.json()["data_classification"] == "synthetic_fixture"
-    assert {source["status"] for source in telemetry.json()["sources"].values()} == {"synthetic"}
+    assert {telemetry.json()["sources"][name]["status"] for name in
+            ("prometheus", "tempo", "loki")} == {"synthetic"}
+    assert telemetry.json()["sources"]["otlp"]["status"] == "empty"
     assert client.get(f"/api/v1/telemetry/components/{component.json()['id']}",
                       headers=other_headers).status_code == 404
 
@@ -193,6 +195,36 @@ def test_alert_correlation_followups_project_invites_and_investigation_queue(pos
     assert duplicate.json()["id"] == first.json()["id"]
     assert duplicate.json()["occurrence_count"] == 2
     assert len(client.get(f"/api/v1/alerts?project_id={project['id']}", headers=headers).json()) == 2
+
+    alertmanager_payload = {"status": "firing", "groupLabels": {"alertname": "PoolPressure"},
+        "alerts": [{"status": "firing", "fingerprint": "am-pool-pressure",
+            "labels": {"service": "orders-api", "severity": "page", "alertname": "PoolPressure"},
+            "annotations": {"summary": "Database pool exhausted", "description": "Pool saturation"},
+            "startsAt": "2026-12-16T12:00:00Z"}]}
+    manager = client.post("/api/v1/alerts/alertmanager", headers=ingest_headers, json=alertmanager_payload)
+    assert manager.status_code == 202, manager.text
+    assert manager.json() == {"accepted": 1, "resolved": 0, "ignored": 0}
+    manager_alert = next(row for row in client.get(
+        f"/api/v1/alerts?project_id={project['id']}", headers=headers).json()
+        if row["external_id"] == "alertmanager:am-pool-pressure")
+    assert manager_alert["severity"] == "critical"
+    assert manager_alert["incident_id"]
+    resolved = client.post("/api/v1/alerts/alertmanager", headers=ingest_headers, json={
+        "status": "resolved", "alerts": [{**alertmanager_payload["alerts"][0], "status": "resolved"}]})
+    assert resolved.status_code == 202, resolved.text
+    assert resolved.json() == {"accepted": 0, "resolved": 1, "ignored": 0}
+    manager_alert_after = next(row for row in client.get(
+        f"/api/v1/alerts?project_id={project['id']}", headers=headers).json()
+        if row["id"] == manager_alert["id"])
+    assert manager_alert_after["status"] == "resolved"
+    refired = client.post("/api/v1/alerts/alertmanager", headers=ingest_headers, json={
+        "status": "firing", "alerts": [alertmanager_payload["alerts"][0]]})
+    assert refired.status_code == 202, refired.text
+    reopened = next(row for row in client.get(
+        f"/api/v1/alerts?project_id={project['id']}", headers=headers).json()
+        if row["id"] == manager_alert["id"])
+    assert reopened["status"] == "active"
+    assert reopened["incident_id"]
 
     followup = client.post("/api/v1/follow-ups", headers=engineer_headers, json={
         "incident_id": first.json()["incident_id"], "title": "Review connection limits",

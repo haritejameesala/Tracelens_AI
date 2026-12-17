@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -313,8 +314,25 @@ def ingest_alert(payload: AlertIngestCreate,
         existing.last_seen_at = now
         existing.payload = payload.payload
         if existing.status == "resolved":
+            correlated = db.scalar(select(Alert).where(
+                Alert.organization_id == key.organization_id,
+                Alert.project_id == key.project_id,
+                Alert.component_id == component.id,
+                Alert.fingerprint == payload.fingerprint,
+                Alert.status.in_(("active", "acknowledged")),
+                Alert.id != existing.id,
+            ).order_by(Alert.last_seen_at.desc()).limit(1).with_for_update())
+            incident = db.get(Incident, correlated.incident_id) if correlated and correlated.incident_id else None
+            if incident is None or incident.status == "resolved":
+                incident = Incident(
+                    organization_id=key.organization_id, project_id=key.project_id,
+                    title=payload.title, description=payload.description, status="open",
+                    occurred_at=payload.starts_at or now,
+                )
+                db.add(incident)
+                db.flush()
             existing.status = "active"
-            existing.incident_id = None
+            existing.incident_id = incident.id
         db.commit()
         db.refresh(existing)
         return existing
@@ -362,6 +380,81 @@ def ingest_alert(payload: AlertIngestCreate,
         db.commit()
         db.refresh(winner)
         return winner
+
+
+@router.post("/alerts/alertmanager", status_code=202, tags=["alerts"])
+def ingest_alertmanager(payload: dict,
+                        credentials: HTTPAuthorizationCredentials | None = Depends(alert_bearer),
+                        db: Session = Depends(get_db)) -> dict[str, int]:
+    """Translate Alertmanager webhook groups into the existing incident workflow."""
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Alert ingest bearer key required")
+    token_hash = hashlib.sha256(credentials.credentials.encode()).hexdigest()
+    key = db.scalar(select(AlertIngestKey).where(
+        AlertIngestKey.key_hash == token_hash, AlertIngestKey.revoked_at.is_(None),
+    ))
+    if key is None:
+        raise HTTPException(status_code=401, detail="Invalid or revoked alert ingest key")
+    alerts = payload.get("alerts")
+    if not isinstance(alerts, list):
+        raise HTTPException(status_code=422, detail="Alertmanager payload must include an alerts array")
+
+    accepted = resolved = ignored = 0
+    for item in alerts:
+        if not isinstance(item, dict) or not isinstance(item.get("labels"), dict):
+            raise HTTPException(status_code=422, detail="Each Alertmanager alert must include labels")
+        labels = item["labels"]
+        service_name = next((labels.get(name) for name in
+                             ("service.name", "service_name", "service", "app") if labels.get(name)), None)
+        if not service_name:
+            raise HTTPException(status_code=422, detail="Alertmanager labels must identify a service")
+        component = db.scalar(select(Component).where(
+            Component.organization_id == key.organization_id,
+            Component.project_id == key.project_id,
+            (Component.external_id == service_name) | (Component.name == service_name),
+        ))
+        if component is None:
+            raise HTTPException(status_code=422, detail=f"Unknown service in Alertmanager labels: {service_name}")
+        fingerprint = str(item.get("fingerprint") or hashlib.sha256(
+            json.dumps(labels, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
+        external_id = f"alertmanager:{fingerprint}"
+        status = item.get("status", payload.get("status", "firing"))
+        if status == "resolved":
+            existing = db.scalar(select(Alert).where(
+                Alert.organization_id == key.organization_id,
+                Alert.provider == key.name,
+                Alert.external_id == external_id,
+            ).with_for_update())
+            if existing is None:
+                ignored += 1
+                continue
+            existing.status = "resolved"
+            existing.last_seen_at = datetime.now(timezone.utc)
+            existing.payload = {"alertmanager": item, "group": payload.get("groupLabels", {})}
+            resolved += 1
+            continue
+        if status != "firing":
+            raise HTTPException(status_code=422, detail="Alertmanager status must be firing or resolved")
+        severity_label = str(labels.get("severity", "warning")).lower()
+        severity = "critical" if severity_label in {"critical", "page", "fatal", "error"} else (
+            "warning" if severity_label in {"warning", "warn"} else "info")
+        annotations = item.get("annotations") if isinstance(item.get("annotations"), dict) else {}
+        starts_at = item.get("startsAt")
+        normalized = AlertIngestCreate(
+            external_id=external_id,
+            component_id=component.id,
+            fingerprint=fingerprint,
+            title=str(annotations.get("summary") or item.get("name") or labels.get("alertname") or "Alertmanager alert"),
+            description=str(annotations.get("description") or annotations.get("message") or ""),
+            severity=severity,
+            starts_at=starts_at,
+            payload={"alertmanager": item, "group": payload.get("groupLabels", {})},
+        )
+        ingest_alert(normalized, credentials, db)
+        accepted += 1
+    if accepted or resolved:
+        db.commit()
+    return {"accepted": accepted, "resolved": resolved, "ignored": ignored}
 
 
 @router.get("/alerts", response_model=list[AlertResponse], tags=["alerts"])
@@ -1035,7 +1128,7 @@ def component_telemetry(
     project_role(db, user, component.project_id)
     try:
         return query_component_telemetry(
-            organization_id=user.organization_id, component=component, start=start, end=end,
+            organization_id=user.organization_id, component=component, start=start, end=end, db=db,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -71,14 +71,16 @@ export interface Investigation {
     remediations: Array<{ id: string; title: string; strategy: string }>
     verification: Array<{ verification_id: string; remediation_id: string; verdict: Verification['verdict']; explanation: Record<string, unknown> }>
     timeline: Array<{ type: string; at: string; description: string }>
-    provenance: { evidence_ids: string[]; architecture_event_ids: string[]; component_id: string; environment: string; region: string | null }
+    provenance: { evidence_ids: string[]; telemetry_refs?: string[]; architecture_event_ids: string[]; component_id: string; environment: string; region: string | null }
   }
   created_at: string
 }
 
 export interface ComponentTelemetry {
   scope: { component_id: string; service_name: string; environment: string; region: string | null; start: string; end: string }
+  grafana?: { status: string; dashboard_url?: string; data_source: string }
   sources: {
+    otlp?: { status: string; traces: unknown[]; metrics: unknown[]; logs: unknown[]; errors?: string[] }
     prometheus: { status: string; metrics: Array<{ name: string; status?: string; result?: unknown[]; value?: number; unit?: string }>; errors?: string[] }
     tempo: { status: string; traces: unknown[]; errors?: string[] }
     loki: { status: string; streams: unknown[]; errors?: string[] }
