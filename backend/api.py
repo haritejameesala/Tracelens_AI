@@ -581,10 +581,19 @@ def _retain_outcome(db: Session, record: IncidentOutcome) -> None:
         return
     incident = db.get(Incident, record.incident_id)
     component = db.get(Component, record.component_id)
-    content = (f"Confirmed incident: {incident.title if incident else record.incident_id}. "
-               f"Service: {component.external_id if component else record.component_id}. "
-               f"Root cause: {record.root_cause}. Remediation: {record.remediation}. "
-               f"Outcome: {record.outcome}. Lessons: {record.lessons}")
+    content = json.dumps({
+        "record_type": "confirmed_incident_experience", "outcome_id": str(record.id),
+        "organization_id": str(record.organization_id), "project_id": str(record.project_id),
+        "incident_id": str(record.incident_id), "component_id": str(record.component_id),
+        "component": component.external_id if component else None,
+        "environment": component.environment if component else None,
+        "incident": incident.title if incident else None,
+        "root_cause": record.root_cause, "remediation": record.remediation,
+        "outcome": record.outcome, "lessons": record.lessons,
+        "confirmed_at": record.confirmed_at.isoformat(),
+        "assumptions": [], "assumptions_note": "No assumptions inferred from incident narrative.",
+        "provenance": {"source": "postgresql_incident_outcome", "outcome_id": str(record.id)},
+    }, sort_keys=True)
     try:
         record.memory_id = retain_outcome(record.organization_id, content, document_id=record.id)
         record.memory_status = "retained"

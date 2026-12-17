@@ -10,7 +10,7 @@ from sqlalchemy import func, literal_column, select
 from sqlalchemy.orm import Session
 
 from backend.config import get_settings
-from backend.models import IncidentOutcome
+from backend.models import Component, IncidentOutcome
 
 
 def _base_and_headers() -> tuple[str, dict[str, str]]:
@@ -55,7 +55,9 @@ def retain_outcome(organization_id: UUID, text: str, document_id: UUID | str | N
     return None
 
 
-def recall_experiences(organization_id: UUID, query: str, limit: int = 10) -> list[dict[str, str]]:
+def recall_experiences(organization_id: UUID, query: str, limit: int = 10,
+                       project_id: UUID | None = None, component_id: UUID | None = None,
+                       environment: str | None = None) -> list[dict[str, Any]]:
     base, headers = _base_and_headers()
     bank_id = f"org-{organization_id}"
     with httpx.Client(timeout=5.0) as client:
@@ -69,23 +71,62 @@ def recall_experiences(organization_id: UUID, query: str, limit: int = 10) -> li
     results = payload.get("results", payload.get("memories", [])) if isinstance(payload, dict) else []
     if not isinstance(results, list):
         return []
-    return [{"id": str(item.get("id", "")), "text": str(item.get("text", item.get("content", "")))[:2000]}
-            for item in results[:limit] if isinstance(item, dict)]
+    normalized = []
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        # Cloud retrieval is already isolated by the organization bank. Apply any
+        # available structured scope metadata locally; absent metadata stays advisory.
+        checks = (("project_id", project_id), ("component_id", component_id),
+                  ("environment", environment))
+        if any(expected is not None and metadata.get(key) is not None
+               and str(metadata[key]) != str(expected) for key, expected in checks):
+            continue
+        normalized.append({"id": str(item.get("id", "")),
+                           "incident_id": str(metadata.get("incident_id", "")) or None,
+                           "project_id": str(metadata.get("project_id", "")) or None,
+                           "component_id": str(metadata.get("component_id", "")) or None,
+                           "environment": str(metadata.get("environment", "")) or None,
+                           "text": str(item.get("text", item.get("content", "")))[:2000],
+                           "source": "hindsight_cloud", "relevance": item.get("score"),
+                           "historical_at": metadata.get("confirmed_at"),
+                           "provenance": metadata})
+        if len(normalized) >= limit:
+            break
+    return normalized
 
 
-def recall_local_experiences(db: Session, organization_id: UUID, query: str, limit: int = 10) -> list[dict[str, str]]:
+def recall_local_experiences(db: Session, organization_id: UUID, query: str, limit: int = 10,
+                             project_id: UUID | None = None, component_id: UUID | None = None,
+                             environment: str | None = None) -> list[dict[str, Any]]:
     """Search engineer-confirmed outcomes from PostgreSQL when Hindsight is unavailable."""
     text = (IncidentOutcome.root_cause + literal_column("' '") + IncidentOutcome.remediation
             + literal_column("' '") + IncidentOutcome.outcome + literal_column("' '")
             + IncidentOutcome.lessons)
     vector = func.to_tsvector(literal_column("'english'::regconfig"), text)
     terms = func.websearch_to_tsquery("english", query.strip())
-    rows = list(db.execute(select(IncidentOutcome.id, IncidentOutcome.root_cause,
+    stmt = select(IncidentOutcome.id, IncidentOutcome.incident_id, IncidentOutcome.project_id,
+                                  IncidentOutcome.component_id, IncidentOutcome.confirmed_at,
+                                  IncidentOutcome.root_cause,
                                   IncidentOutcome.remediation, IncidentOutcome.outcome,
-                                  IncidentOutcome.lessons).where(
+                                  IncidentOutcome.lessons, Component.environment).join(
+        Component, Component.id == IncidentOutcome.component_id).where(
         IncidentOutcome.organization_id == organization_id,
         vector.op("@@")(terms),
-    ).order_by(func.ts_rank(vector, terms).desc(), IncidentOutcome.confirmed_at.desc()).limit(limit)))
-    return [{"id": str(row.id), "text": (
+    )
+    if project_id is not None:
+        stmt = stmt.where(IncidentOutcome.project_id == project_id)
+    if component_id is not None:
+        stmt = stmt.where(IncidentOutcome.component_id == component_id)
+    if environment is not None:
+        stmt = stmt.where(Component.environment == environment)
+    rows = list(db.execute(stmt.order_by(func.ts_rank(vector, terms).desc(),
+                                          IncidentOutcome.confirmed_at.desc()).limit(limit)))
+    return [{"id": str(row.id), "incident_id": str(row.incident_id),
+             "project_id": str(row.project_id), "component_id": str(row.component_id),
+             "environment": row.environment, "historical_at": row.confirmed_at.isoformat(),
+             "source": "postgresql_fallback", "relevance": None,
+             "provenance": {"outcome_id": str(row.id), "incident_id": str(row.incident_id)}, "text": (
         f"Confirmed incident outcome. Root cause: {row.root_cause}. Remediation: {row.remediation}. "
         f"Outcome: {row.outcome}. Lessons: {row.lessons}")} for row in rows]

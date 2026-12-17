@@ -2,6 +2,20 @@
 
 Architecture-aware, evidence-backed SRE investigation. PostgreSQL is the only application database. TraceLens combines a tenant-scoped FastAPI service, append-only bi-temporal architecture ledger, provenance-aware evidence, deterministic remediation Arbiter, and a LangGraph incident workflow with a React/Vite workspace.
 
+TraceLens remembers confirmed incident outcomes, recalls relevant historical experience, and checks whether its assumptions still hold against current architecture and evidence before recommending reuse. Historical memory is advisory; the deterministic Arbiter is authoritative.
+
+```mermaid
+flowchart LR
+  UI[React workspace] --> API[FastAPI + LangGraph]
+  API --> PG[(PostgreSQL: outcomes, evidence, architecture, reports)]
+  API --> HS[Hindsight Cloud: optional experience recall]
+  API --> AR[Deterministic Arbiter]
+  AR --> PG
+  OT[OTel / Prometheus / Tempo / Loki] --> API
+```
+
+**Fast judge path:** [Deterministic demo](docs/DEMO_GUIDE.md) · [Architecture](docs/ARCHITECTURE.md) · [Testing](docs/TESTING.md) · [Security](docs/SECURITY.md) · [CI](.github/workflows/ci.yml)
+
 ## Local setup
 
 1. Copy `.env.example` to `.env`. Keep the local secret for development; set a unique random `AUTH_SECRET` of at least 32 characters and `APP_ENV=production` outside local development.
@@ -57,6 +71,8 @@ The seeded flow can also be verified through the API layer without external AI c
 ```bash
 python -m backend.demo_smoke
 ```
+
+Convenience wrappers combine local database startup/migration/seeding and deterministic verification: `TRACE_LENS_DEMO_PASSWORD='your-unique-local-password' scripts/demo-prepare.sh`, then `TRACE_LENS_DEMO_PASSWORD='your-unique-local-password' scripts/demo-verify.sh`. They refuse `APP_ENV=production`. See [demo guide](docs/DEMO_GUIDE.md) for live-mode boundaries and the UI walkthrough.
 
 To exercise the same incident lifecycle in Chromium, keep PostgreSQL running, apply migrations, seed the demo, install Playwright’s browser runtime once, then run from `frontend/`:
 

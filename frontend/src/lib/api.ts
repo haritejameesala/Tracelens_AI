@@ -66,6 +66,7 @@ export interface Investigation {
     summary: string
     ai_status: string
     memory_status: string
+    memory?: Array<{id:string;text:string;source?:string;incident_id?:string|null;project_id?:string|null;component_id?:string|null;environment?:string|null;historical_at?:string|null;relevance?:number|null;provenance?:Record<string,unknown>}>
     hypotheses: Array<{ title: string; rationale: string; evidence_ids: string[] }>
     recommended_checks: string[]
     remediations: Array<{ id: string; title: string; strategy: string }>

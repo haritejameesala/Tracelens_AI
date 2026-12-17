@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, TypedDict
 from uuid import UUID
@@ -11,7 +12,7 @@ from uuid import UUID
 import httpx
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import exists, func, literal_column, select
+from sqlalchemy import exists, func, literal_column, or_, select
 from sqlalchemy.orm import Session
 
 from backend.config import get_settings
@@ -192,11 +193,26 @@ def _collect(state: InvestigationState) -> dict[str, Any]:
             else OperationalAssumption.region == state.get("region"),
         )),
     )
-    term = state.get("query") or incident.title
-    if term.strip():
-        terms = func.websearch_to_tsquery("english", term.strip())
-        query = query.where(document.op("@@")(terms)).order_by(
-            func.ts_rank(document, terms).desc(), Remediation.created_at.desc())
+    # User search terms are an aid, not a hard eligibility gate. A broad query
+    # can mention current architecture (e.g. PgBouncer) absent from a historical
+    # direct-PostgreSQL strategy. Search it alongside incident text so candidates
+    # still come only from scoped, persisted remediation/assumption records.
+    search_texts = [value.strip() for value in (
+        state.get("query", ""), incident.title, incident.description
+    ) if value and value.strip()]
+    if search_texts:
+        # Full phrases use websearch's AND semantics; add individual meaningful
+        # lexemes as alternatives so one architecture-specific word cannot hide a
+        # persisted historical strategy. Scope and assumption existence remain
+        # mandatory, and the Arbiter evaluates acceptance/evidence independently.
+        search_terms = list(dict.fromkeys(
+            search_texts + [word for text in search_texts
+                            for word in re.findall(r"[A-Za-z0-9_-]{3,}", text)]
+        ))
+        tsqueries = [func.websearch_to_tsquery("english", term) for term in search_terms]
+        query = query.where(or_(*(document.op("@@")(terms) for terms in tsqueries)))
+        rank = func.greatest(*(func.ts_rank(document, terms) for terms in tsqueries))
+        query = query.order_by(rank.desc(), Remediation.created_at.desc())
     else:
         query = query.order_by(Remediation.created_at.desc())
     candidates = list(db.scalars(query.limit(20)))
@@ -229,12 +245,18 @@ def _recall_hindsight(state: InvestigationState) -> tuple[list[dict[str, Any]], 
     settings = get_settings()
     db = state["db"]
     local = recall_local_experiences(
-        db, state["organization_id"], state.get("query") or state["facts"]["incident"]["title"])
+        db, state["organization_id"], state.get("query") or state["facts"]["incident"]["title"],
+        project_id=state["project_id"], component_id=state["component_id"],
+        environment=state["environment"])
     if not settings.hindsight_api_key:
         return local, "local_only" if local else "not_configured"
     try:
         memories = recall_experiences(
-            state["organization_id"], state.get("query") or state["facts"]["incident"]["title"])
+            state["organization_id"], state.get("query") or state["facts"]["incident"]["title"],
+            project_id=state["project_id"], component_id=state["component_id"],
+            environment=state["environment"])
+        # Cloud memories may lack scope metadata; do not treat them as scoped facts.
+        # Keep them visible as advisory candidates, while the PG fallback is hard-scoped.
         return memories + local, "connected" if memories else "local_only" if local else "connected_empty"
     except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
         return local, "unavailable_local" if local else "unavailable"

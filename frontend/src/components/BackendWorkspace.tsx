@@ -11,7 +11,7 @@ type AlertRecord = { id: string; incident_id: string | null; component_id: strin
 type FollowUpRecord = { id: string; incident_id: string; title: string; description: string; status: string; due_at: string | null; assignee_id: string | null }
 type ArchEvent = { id: string; component_id: string; event_kind: string; attribute_path: string | null; value: unknown; valid_from: string; note: string | null; evidence_id: string }
 type ArchitectureState = { environment: string; region: string | null; valid_time: string; known_at: string; attributes: Record<string, unknown>; dependencies: string[]; conflicts: Record<string,string[]>; event_ids: string[]; identity: string | null }
-type Memory = { id: string; text: string }
+type Memory = { id: string; text: string; source?: string; incident_id?: string | null; project_id?: string | null; component_id?: string | null; environment?: string | null; historical_at?: string | null; relevance?: number | null; provenance?: Record<string, unknown> }
 type Profile = { id: string; organization_id: string; email: string; role: string }
 type Verify = { verdict: string; explanation: { decision_reason: string; evaluated_preconditions: Array<{key:string;state:string;reason:string|null;evidence_refs:string[];architecture_event_refs:string[]}>; valid_time:string; known_at:string; policy_version:string } }
 const SESSION_KEY = 'tracelens.session.v1'
@@ -275,9 +275,12 @@ function InvestigationView({data}:{data:Investigation}) {
   return <AppCard>
     <div className="tl-card-head"><div><span className="eyebrow">INVESTIGATION REPORT</span><h3>Evidence-backed findings</h3></div><div className="tl-investigation-status"><StatusBadge value={data.report.ai_status}/><StatusBadge value={data.report.memory_status}/></div></div>
     <p>{data.report.summary}</p>
+    <h4>Recalled historical experiences · advisory context</h4>
+    {(data.report.memory ?? []).map((memory,index)=><article className="tl-memory" key={memory.id||index}><Brain size={16}/><div><b>{memory.source==='postgresql_fallback'?'PostgreSQL fallback':'Hindsight Cloud'} · historical, not Arbiter-verified</b><p>{memory.text}</p><small>Incident {memory.incident_id??'reference unavailable'} · component {memory.component_id??'not scoped'} · {memory.environment??'environment unavailable'} · {date(memory.historical_at??undefined)}</small><details><summary>Retrieval provenance</summary><pre>{JSON.stringify(memory.provenance??{},null,2)}</pre></details></div></article>)}
+    {!(data.report.memory??[]).length&&<p className="tl-visual-empty">No relevant historical memories were returned ({data.report.memory_status}).</p>}
     <h4>Investigation timeline</h4><InvestigationTimeline events={data.report.timeline}/>
     <h4>Possible explanations to review</h4>{data.report.hypotheses.map((hypothesis,index)=><div className="tl-hypothesis" key={`${hypothesis.title}-${index}`}><b>{hypothesis.title}</b><p>{hypothesis.rationale}</p><small>Evidence references: {hypothesis.evidence_ids.join(', ')||'none recorded'}</small></div>)}
-    <h4>Historical remediation checks</h4>{data.report.verification.map(result=><div className="tl-mini-verdict" key={result.verification_id}><StatusBadge value={result.verdict}/><details><summary>Deterministic explanation</summary><pre>{JSON.stringify(result.explanation,null,2)}</pre></details></div>)}
+    <h4>Arbiter-verified remediation checks</h4>{data.report.verification.map(result=><div className="tl-mini-verdict" key={result.verification_id}><StatusBadge value={result.verdict}/><details><summary>Deterministic explanation</summary><pre>{JSON.stringify(result.explanation,null,2)}</pre></details></div>)}
     {!data.report.verification.length&&<Empty text="No scoped historical remediation matched this incident."/>}
     <h4>Recommended next steps</h4>{data.report.recommended_checks.length?<ul>{data.report.recommended_checks.map(check=><li key={check}>{check}</li>)}</ul>:<p className="tl-visual-empty">No additional checks were recommended in this report.</p>}
     <details><summary>Inspect evidence and architecture references</summary><p>Evidence IDs: {data.report.provenance.evidence_ids.join(', ')||'none'}<br/>Telemetry references: {data.report.provenance.telemetry_refs?.join(', ')||'none'}<br/>Architecture events: {data.report.provenance.architecture_event_ids.join(', ')||'none'}</p></details>

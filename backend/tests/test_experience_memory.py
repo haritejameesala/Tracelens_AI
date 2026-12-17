@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
 from pydantic import SecretStr
 
 from backend.services import experience_memory
@@ -57,3 +58,53 @@ def test_hindsight_retention_refuses_missing_credential(monkeypatch) -> None:
         assert "not configured" in str(exc)
     else:
         raise AssertionError("retention must fail explicitly without credentials")
+
+
+def test_hindsight_retention_timeout_and_provider_error_are_visible(monkeypatch) -> None:
+    monkeypatch.setattr(experience_memory, "get_settings", lambda: SimpleNamespace(
+        hindsight_api_key=SecretStr("hsk-test-only"), hindsight_base_url="https://memory.example"))
+
+    class Client:
+        def __init__(self, timeout):
+            self.timeout = timeout
+        def __enter__(self): return self
+        def __exit__(self, *args): return None
+        def put(self, *args, **kwargs): raise httpx.TimeoutException("timed out")
+
+    monkeypatch.setattr(experience_memory.httpx, "Client", Client)
+    try:
+        experience_memory.retain_outcome(uuid4(), "confirmed", uuid4())
+    except httpx.TimeoutException:
+        pass
+    else:
+        raise AssertionError("timeout must remain visible and retryable")
+
+
+def test_recall_filters_structured_scope_and_keeps_provenance(monkeypatch) -> None:
+    organization_id, wanted_project, wrong_project = uuid4(), uuid4(), uuid4()
+    monkeypatch.setattr(experience_memory, "get_settings", lambda: SimpleNamespace(
+        hindsight_api_key=SecretStr("hsk-test-only"), hindsight_base_url="https://memory.example"))
+
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"results": [
+                {"id": "irrelevant", "text": "wrong service remediation", "metadata":
+                 {"project_id": str(wrong_project), "component_id": "wrong", "environment": "dev"}},
+                {"id": "candidate", "text": "historical pool fix", "score": 0.91, "metadata":
+                 {"project_id": str(wanted_project), "component_id": "orders", "environment": "prod",
+                  "incident_id": "inc-1", "confirmed_at": "2026-01-01T00:00:00Z"}},
+            ]}
+    class Client:
+        def __init__(self, timeout): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): return None
+        def put(self, *args, **kwargs): return Response()
+        def post(self, *args, **kwargs): return Response()
+    monkeypatch.setattr(experience_memory.httpx, "Client", Client)
+    memories = experience_memory.recall_experiences(
+        organization_id, "pool", project_id=wanted_project, component_id="orders", environment="prod")
+    assert [memory["id"] for memory in memories] == ["candidate"]
+    assert memories[0]["source"] == "hindsight_cloud"
+    assert memories[0]["incident_id"] == "inc-1"
+    assert memories[0]["relevance"] == 0.91

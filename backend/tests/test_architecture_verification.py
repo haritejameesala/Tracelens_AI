@@ -135,10 +135,19 @@ def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(post
     # Keep this deterministic integration test offline and independent from developer credentials.
     from types import SimpleNamespace
 
+    import backend.api as api_module
+    import backend.config as config_module
     import backend.services.investigation as investigation_service
 
     monkeypatch.setattr(investigation_service, "get_settings", lambda: SimpleNamespace(
         groq_api_key=None, hindsight_api_key=None))
+    recalled = [{"id": "memory-orders", "outcome_id": "outcome-orders", "incident_id": "historical-orders",
+                 "project_id": "project-scope", "component_id": "orders-api", "environment": "production",
+                 "source": "postgresql_fallback", "text": "Historical pool remediation: bounded direct PostgreSQL pool.",
+                 "provenance": {"outcome_id": "outcome-orders", "incident_id": "historical-orders"}}]
+    monkeypatch.setattr(investigation_service, "recall_local_experiences", lambda *args, **kwargs: recalled)
+    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content, document_id=None: "memory-orders")
+    monkeypatch.setattr(config_module, "get_settings", lambda: SimpleNamespace(hindsight_api_key=object()))
     client, sessions = postgres_api
     org, headers, project_id = _auth_and_project(client)
     scope = ("production", "ap-south-1")
@@ -155,6 +164,15 @@ def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(post
         })
         assert incident.status_code == 201, incident.text
         incident_ids.append(incident.json()["id"])
+
+    retained_outcome = client.post(f"/api/v1/incidents/{incident_ids[0]}/resolve", headers=headers, json={
+        "component_id": orders, "root_cause": "Direct connection pool exhaustion",
+        "remediation": "Bound the application pool and restore database requests",
+        "outcome": "Confirmed recovered", "lessons": "Recheck connectivity assumptions after migration",
+    })
+    assert retained_outcome.status_code == 201, retained_outcome.text
+    assert retained_outcome.json()["memory_status"] == "retained"
+    assert retained_outcome.json()["memory_id"] == "memory-orders"
 
     remediation_id = _create_remediation(client, headers, project_id)
     path_values = {
@@ -242,13 +260,18 @@ def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(post
     investigation_response = client.post(
         f"/api/v1/incidents/{incident_ids[0]}/investigations", headers=headers,
         json={"component_id": orders, "environment": scope[0], "region": scope[1],
-              "query": "connection pool"},
+              "query": "connection pool PostgreSQL exhaustion PgBouncer"},
     )
     assert investigation_response.status_code == 201, investigation_response.text
     investigation = investigation_response.json()
     assert investigation["status"] == "completed"
     assert investigation["report"]["ai_status"] == "evidence_only"
+    assert investigation["report"]["remediations"], "scoped historical candidate should survive query terms"
     assert investigation["report"]["verification"][0]["verdict"] == "CONTRADICTED"
+    saved_memory = investigation["report"]["memory"][0]
+    assert saved_memory["source"] == "postgresql_fallback"
+    assert saved_memory["incident_id"] == "historical-orders"
+    assert saved_memory["provenance"]["outcome_id"] == "outcome-orders"
     assert migration_mode["id"] in investigation["report"]["provenance"]["architecture_event_ids"]
     assert client.get(f"/api/v1/investigations/{investigation['id']}", headers=headers).json() == investigation
     investigation_history = client.get(

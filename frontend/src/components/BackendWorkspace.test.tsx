@@ -54,7 +54,7 @@ describe('authenticated TraceLens workflow', () => {
   })
 
   it('loads tenant data, navigates pages, and renders deterministic investigation results from the API', async () => {
-    const report = { summary: 'The current service architecture contradicts the historical direct connection assumption.', ai_status: 'evidence_only', memory_status: 'local_only', hypotheses: [{ title: 'Connection mode changed', rationale: 'PgBouncer is now in the request path.', evidence_ids: ['evidence-1'] }], recommended_checks: ['Inspect pooler transaction settings.'], remediations: [], verification: [{ verification_id: 'verify-1', remediation_id: 'remediation-1', verdict: 'CONTRADICTED', explanation: { decision_reason: 'fresh_authoritative_violation', evaluated_preconditions: [{ key: 'direct PostgreSQL connectivity', state: 'violated', reason: 'current architecture uses PgBouncer', evidence_refs: ['evidence-1'], architecture_event_refs: ['event-1'] }] } }], timeline: [], provenance: { evidence_ids: ['evidence-1'], architecture_event_ids: ['event-1'], component_id: service.id, environment: 'production', region: 'us-east-1' } }
+    const report = { summary: 'The current service architecture contradicts the historical direct connection assumption.', ai_status: 'evidence_only', memory_status: 'local_only', memory: [{ id: 'memory-1', incident_id: 'historic-incident', source: 'postgresql_fallback', text: 'Historical remediation: bounded direct PostgreSQL pool.', provenance: { outcome_id: 'outcome-1', incident_id: 'historic-incident' } }], hypotheses: [{ title: 'Connection mode changed', rationale: 'PgBouncer is now in the request path.', evidence_ids: ['evidence-1'] }], recommended_checks: ['Inspect pooler transaction settings.'], remediations: [], verification: [{ verification_id: 'verify-1', remediation_id: 'remediation-1', verdict: 'CONTRADICTED', explanation: { decision_reason: 'fresh_authoritative_violation', evaluated_preconditions: [{ key: 'direct PostgreSQL connectivity', state: 'violated', reason: 'current architecture uses PgBouncer', evidence_refs: ['evidence-1'], architecture_event_refs: ['event-1'] }] } }], timeline: [], provenance: { evidence_ids: ['evidence-1'], architecture_event_ids: ['event-1'], component_id: service.id, environment: 'production', region: 'us-east-1' } }
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input))
       if (url.pathname.endsWith('/auth/login')) return response({ access_token: 'session-token' })
@@ -85,6 +85,10 @@ describe('authenticated TraceLens workflow', () => {
     await screen.findByText(/current service architecture contradicts/)
     expect(screen.getByText('CONTRADICTED')).toBeTruthy()
     expect(screen.getByText(/PgBouncer is now in the request path/)).toBeTruthy()
+    expect(screen.getByText(/Recalled historical experiences · advisory context/)).toBeTruthy()
+    expect(screen.getByText(/Historical remediation: bounded direct PostgreSQL pool/)).toBeTruthy()
+    expect(screen.getByText(/historical, not Arbiter-verified/)).toBeTruthy()
+    expect(screen.getByText(/Retrieval provenance/)).toBeTruthy()
     expect(screen.getAllByText(/event-1/).length).toBeGreaterThan(0)
     const call = fetchMock.mock.calls.find(([input]) => String(input).includes('/investigation-jobs'))
     expect(call?.[1]?.method).toBe('POST')
