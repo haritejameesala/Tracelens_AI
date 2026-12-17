@@ -28,7 +28,7 @@ jobs:
       - run: pytest -q --junitxml=reports/lab-junit.xml
       - run: docker compose config --quiet
       - run: docker compose up -d --build
-      - run: ./scripts/test-app.sh
+      - run: bash ./scripts/test-app.sh
       - if: always()
         run: docker compose logs --no-color > reports/compose.log
       - if: always()
