@@ -30,6 +30,8 @@ async def ingest_otlp(signal: str, request: Request, db: Session = Depends(get_d
     from backend.services.otlp import persist_otlp
     try:
         ingest_token = settings.otlp_ingest_token
+        if settings.app_env == "production" and ingest_token is None:
+            raise HTTPException(status_code=503, detail="OTLP ingest credentials are not configured")
         if ingest_token:
             authorization = request.headers.get("authorization", "")
             scheme, _, supplied = authorization.partition(" ")

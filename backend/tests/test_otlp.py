@@ -41,6 +41,7 @@ def test_otlp_http_endpoint_rejects_malformed_body():
 
 
 def test_otlp_http_endpoint_requires_configured_bearer_token(monkeypatch):
+    monkeypatch.setattr(main.settings, "app_env", "development")
     monkeypatch.setattr(main.settings, "otlp_ingest_token", SecretStr("collector-token"))
     client = TestClient(app)
     unauthorized = client.post("/api/v1/otlp/v1/traces", json={"resourceSpans": []})
@@ -48,6 +49,14 @@ def test_otlp_http_endpoint_requires_configured_bearer_token(monkeypatch):
     authenticated = client.post("/api/v1/otlp/v1/traces", json={"resourceSpans": []},
                                 headers={"Authorization": "Bearer collector-token"})
     assert authenticated.status_code == 200
+
+
+def test_production_otlp_ingestion_is_unavailable_without_credentials(monkeypatch):
+    monkeypatch.setattr(main.settings, "app_env", "production")
+    monkeypatch.setattr(main.settings, "otlp_ingest_token", None)
+    response = TestClient(app).post("/api/v1/otlp/v1/traces", json={"resourceSpans": []})
+    assert response.status_code == 503
+    assert response.json()["detail"] == "OTLP ingest credentials are not configured"
 
 
 def test_authenticated_telemetry_query_returns_persisted_otlp_signals(postgres_api):
@@ -93,6 +102,9 @@ def test_authenticated_telemetry_query_returns_persisted_otlp_signals(postgres_a
     assert sources["otlp"]["traces"][0]["traceID"] == "trace-otlp"
     assert sources["otlp"]["metrics"][0]["metric_name"] == "queue.depth"
     assert sources["otlp"]["logs"][0]["data"]["body"]["stringValue"] == "persisted log"
+    assert all("evidence_id" not in item for item in sources["tempo"]["traces"])
+    assert all("evidence_id" not in item for item in sources["prometheus"]["metrics"])
+    assert all("evidence_id" not in item for item in sources["loki"]["streams"])
     assert all(item["organization_id"] == org_id and item["service_name"] == "otlp-service"
                for signal in ("traces", "metrics", "logs") for item in sources["otlp"][signal])
     outside_range = client.get(f"/api/v1/telemetry/components/{component['id']}", headers=headers,

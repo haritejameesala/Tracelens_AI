@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BackendWorkspace } from './BackendWorkspace'
 
@@ -9,6 +9,49 @@ function response(body: unknown, status = 200) { return new Response(JSON.string
 
 describe('authenticated TraceLens workflow', () => {
   afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals() })
+
+  it('renders a newly created follow-up immediately without reloading the workspace', async () => {
+    const followup = {
+      id: 'followup-1', project_id: project.id, incident_id: incident.id,
+      title: 'Review connection capacity', description: 'Check limits after the incident',
+      status: 'open', assignee_id: null, created_by: 'user-1', due_at: null,
+      created_at: '2026-12-16T12:05:00Z', updated_at: '2026-12-16T12:05:00Z',
+    }
+    let resolveFollowupList!: () => void
+    const followupListLoaded = new Promise<void>(resolve => { resolveFollowupList = resolve })
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/auth/me')) return response({ id: 'user-1', organization_id: 'org-1', email: 'sre@example.com', role: 'admin' })
+      if (url.pathname.endsWith('/organizations/me')) return response({ id: 'org-1', name: 'Commerce SRE', slug: 'commerce-sre' })
+      if (url.pathname.endsWith('/projects')) return response([project])
+      if (url.pathname.endsWith('/components')) return response([service])
+      if (url.pathname.endsWith('/incidents')) return response([incident])
+      if (url.pathname.endsWith('/evidence') || url.pathname.endsWith('/outcomes') || url.pathname.endsWith('/alerts')) return response([])
+      if (url.pathname.endsWith('/follow-ups') && init?.method === 'POST') return response(followup, 201)
+      if (url.pathname.endsWith('/follow-ups')) {
+        resolveFollowupList()
+        return response([])
+      }
+      throw new Error(`Unexpected ${init?.method ?? 'GET'} ${url.pathname}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    sessionStorage.setItem('tracelens.session.v1', JSON.stringify({
+      token: 'session-token', organizationSlug: 'commerce-sre', email: 'sre@example.com',
+    }))
+
+    render(<BackendWorkspace />)
+    await screen.findByText('Commerce SRE')
+    await act(async () => { await followupListLoaded })
+    fireEvent.click(screen.getByRole('button', { name: 'Follow-ups' }))
+    fireEvent.change(screen.getAllByRole('combobox').find(select =>
+      select.querySelector('option[value="incident-1"]'))!, { target: { value: incident.id } })
+    fireEvent.change(screen.getByPlaceholderText('Action item'), { target: { value: followup.title } })
+    fireEvent.change(screen.getByPlaceholderText('Details / acceptance criteria'), { target: { value: followup.description } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create follow-up' }))
+
+    expect(await screen.findByLabelText('Update Review connection capacity status')).toBeTruthy()
+    expect(screen.getByText('Review connection capacity')).toBeTruthy()
+  })
 
   it('loads tenant data, navigates pages, and renders deterministic investigation results from the API', async () => {
     const report = { summary: 'The current service architecture contradicts the historical direct connection assumption.', ai_status: 'evidence_only', memory_status: 'local_only', hypotheses: [{ title: 'Connection mode changed', rationale: 'PgBouncer is now in the request path.', evidence_ids: ['evidence-1'] }], recommended_checks: ['Inspect pooler transaction settings.'], remediations: [], verification: [{ verification_id: 'verify-1', remediation_id: 'remediation-1', verdict: 'CONTRADICTED', explanation: { decision_reason: 'fresh_authoritative_violation', evaluated_preconditions: [{ key: 'direct PostgreSQL connectivity', state: 'violated', reason: 'current architecture uses PgBouncer', evidence_refs: ['evidence-1'], architecture_event_refs: ['event-1'] }] } }], timeline: [], provenance: { evidence_ids: ['evidence-1'], architecture_event_ids: ['event-1'], component_id: service.id, environment: 'production', region: 'us-east-1' } }

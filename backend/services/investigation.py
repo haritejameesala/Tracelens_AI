@@ -113,6 +113,30 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
+def _telemetry_references(telemetry: dict[str, Any]) -> list[str]:
+    sources = telemetry.get("sources", {})
+    references = [
+        f"prometheus:{item.get('name') or item.get('metric_name') or 'unknown'}"
+        for item in sources.get("prometheus", {}).get("metrics", [])[:20]
+        if isinstance(item, dict)
+    ]
+    references.extend(
+        f"tempo:{item.get('traceID', item.get('traceId', index))}"
+        for index, item in enumerate(sources.get("tempo", {}).get("traces", [])[:20])
+        if isinstance(item, dict)
+    )
+    references.extend(f"loki:{index}" for index, _item in enumerate(
+        sources.get("loki", {}).get("streams", [])[:20]))
+    otlp = sources.get("otlp", {})
+    for signal in ("traces", "metrics", "logs"):
+        references.extend(
+            f"otlp:{signal}:{item['evidence_id']}"
+            for item in otlp.get(signal, [])[:20]
+            if isinstance(item, dict) and item.get("evidence_id")
+        )
+    return list(dict.fromkeys(references))
+
+
 def _collect(state: InvestigationState) -> dict[str, Any]:
     db = state["db"]
     org_id = state["organization_id"]
@@ -177,20 +201,7 @@ def _collect(state: InvestigationState) -> dict[str, Any]:
         query = query.order_by(Remediation.created_at.desc())
     candidates = list(db.scalars(query.limit(20)))
     telemetry = query_component_telemetry(organization_id=org_id, component=component, db=db)
-    telemetry_refs = [
-        f"prometheus:{item.get('name') or item.get('metric_name') or 'otlp'}"
-        for item in telemetry["sources"]["prometheus"].get("metrics", [])[:20]
-    ]
-    telemetry_refs.extend(
-        f"tempo:{item.get('traceID', item.get('traceId', index))}"
-        for index, item in enumerate(telemetry["sources"]["tempo"].get("traces", [])[:20])
-        if isinstance(item, dict)
-    )
-    telemetry_refs.extend(
-        f"loki:{index}" for index, _item in enumerate(
-            telemetry["sources"]["loki"].get("streams", [])[:20])
-    )
-    telemetry_refs = list(dict.fromkeys(telemetry_refs))
+    telemetry_refs = _telemetry_references(telemetry)
     facts = {
         "incident": {"id": str(incident.id), "title": incident.title,
                      "description": incident.description, "occurred_at": incident.occurred_at.isoformat()},

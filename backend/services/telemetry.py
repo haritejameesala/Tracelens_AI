@@ -209,12 +209,6 @@ def query_component_telemetry(*, organization_id: UUID, component: Component,
                 metrics.append(item)
             elif signal == "logs":
                 logs.append(item)
-        for source, key, items in (("tempo", "traces", traces),
-                                   ("prometheus", "metrics", metrics),
-                                   ("loki", "streams", logs)):
-            result["sources"][source].setdefault(key, []).extend(items)
-            if items and result["sources"][source]["status"] == "not_configured":
-                result["sources"][source]["status"] = "connected"
         result["sources"]["otlp"] = {"status": "connected" if traces or metrics or logs else "empty",
                                       "traces": traces, "metrics": metrics, "logs": logs}
     return result

@@ -1,6 +1,25 @@
 import json
 
-from backend.services.investigation import _parse_investigation_output
+from backend.services.investigation import _parse_investigation_output, _telemetry_references
+
+
+def test_investigation_references_keep_otlp_evidence_separate_from_provider_data():
+    references = _telemetry_references({"sources": {
+        "prometheus": {"metrics": [{"name": "request_total"}]},
+        "tempo": {"traces": [{"traceID": "provider-trace"}]},
+        "loki": {"streams": [{}]},
+        "otlp": {
+            "traces": [{"evidence_id": "trace-evidence"}],
+            "metrics": [{"evidence_id": "metric-evidence"}],
+            "logs": [{"evidence_id": "log-evidence"}],
+        },
+    }})
+
+    assert references == [
+        "prometheus:request_total", "tempo:provider-trace", "loki:0",
+        "otlp:traces:trace-evidence", "otlp:metrics:metric-evidence",
+        "otlp:logs:log-evidence",
+    ]
 
 
 def test_investigation_output_accepts_separate_telemetry_refs_and_structured_checks():
