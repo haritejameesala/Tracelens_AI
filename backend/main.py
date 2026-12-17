@@ -1,15 +1,16 @@
+import hashlib
 import logging
-from secrets import compare_digest
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.api import router
 from backend.config import get_settings
 from backend.database import engine, get_db
+from backend.models import OTLPIngestCredential
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -25,28 +26,68 @@ app.include_router(router)
 
 @app.post("/v1/{signal}", tags=["telemetry"])
 @app.post("/api/v1/otlp/v1/{signal}", tags=["telemetry"], include_in_schema=False)
-async def ingest_otlp(signal: str, request: Request, db: Session = Depends(get_db)) -> dict:
-    """Accept and persist OTLP/HTTP JSON exports."""
+async def ingest_otlp(signal: str, request: Request, db: Session = Depends(get_db)) -> Response:
+    """Accept OTLP/HTTP JSON or protobuf exports and persist them as scoped evidence."""
     from backend.services.otlp import persist_otlp
     try:
-        ingest_token = settings.otlp_ingest_token
-        if settings.app_env == "production" and ingest_token is None:
-            raise HTTPException(status_code=503, detail="OTLP ingest credentials are not configured")
-        if ingest_token:
-            authorization = request.headers.get("authorization", "")
-            scheme, _, supplied = authorization.partition(" ")
-            if scheme.lower() != "bearer" or not compare_digest(
-                supplied, ingest_token.get_secret_value(),
-            ):
-                raise HTTPException(status_code=401, detail="Invalid OTLP ingest credentials")
+        authorization = request.headers.get("authorization", "")
+        scheme, _, supplied = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not supplied:
+            raise HTTPException(status_code=401, detail="OTLP project credential required")
+        credential = db.scalar(select(OTLPIngestCredential).where(
+            OTLPIngestCredential.token_hash == hashlib.sha256(supplied.encode()).hexdigest(),
+            OTLPIngestCredential.revoked_at.is_(None),
+            OTLPIngestCredential.expires_at > func.now(),
+        ))
+        if credential is None:
+            raise HTTPException(status_code=401, detail="Invalid OTLP project credential")
         content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
-        if content_type != "application/json":
-            raise HTTPException(status_code=415, detail="OTLP/HTTP JSON requires application/json")
-        payload = await request.json()
+        body = await request.body()
+        response_types = {
+            "traces": ("opentelemetry.proto.collector.trace.v1.trace_service_pb2",
+                       "ExportTraceServiceRequest"),
+            "metrics": ("opentelemetry.proto.collector.metrics.v1.metrics_service_pb2",
+                        "ExportMetricsServiceRequest"),
+            "logs": ("opentelemetry.proto.collector.logs.v1.logs_service_pb2",
+                     "ExportLogsServiceRequest"),
+        }
+        response_names = {"traces": "ExportTraceServiceResponse",
+                          "metrics": "ExportMetricsServiceResponse",
+                          "logs": "ExportLogsServiceResponse"}
+        if signal not in response_types:
+            raise HTTPException(status_code=404, detail="Unsupported OTLP signal")
+        if content_type == "application/json":
+            import json
+            payload = json.loads(body)
+            response_content_type = "application/json"
+        elif content_type in {"application/x-protobuf", "application/protobuf"}:
+            from importlib import import_module
+
+            from google.protobuf.json_format import MessageToDict
+            from google.protobuf.message import DecodeError
+            module_path, request_name = response_types[signal]
+            module = import_module(module_path)
+            request_message = getattr(module, request_name)()
+            try:
+                request_message.ParseFromString(body)
+            except DecodeError as exc:
+                raise ValueError("malformed OTLP protobuf body") from exc
+            payload = MessageToDict(request_message, preserving_proto_field_name=False)
+            response_message = getattr(module, response_names[signal])()
+            response_bytes = response_message.SerializeToString()
+            response_content_type = "application/x-protobuf"
+        else:
+            raise HTTPException(status_code=415, detail="OTLP/HTTP content type must be JSON or protobuf")
         if not isinstance(payload, dict):
             raise TypeError("OTLP body must be a JSON object")
-        count = persist_otlp(db, payload, signal)
-        return {"partialSuccess": {"rejectedSpans": 0, "errorMessage": ""}, "accepted": count}
+        count = persist_otlp(db, payload, signal, organization_id=credential.organization_id,
+                             project_id=credential.project_id)
+        if content_type == "application/json":
+            return Response(content=json.dumps({"partialSuccess": {}, "accepted": count}),
+                            media_type=response_content_type,
+                            headers={"X-TraceLens-Accepted": str(count), "X-TraceLens-Rejected": "0"})
+        return Response(content=response_bytes, media_type=response_content_type,
+                        headers={"X-TraceLens-Accepted": str(count), "X-TraceLens-Rejected": "0"})
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except HTTPException:

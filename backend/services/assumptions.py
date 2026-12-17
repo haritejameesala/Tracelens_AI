@@ -1,9 +1,10 @@
 """Creation and auditable lifecycle transitions for typed remediation assumptions."""
 
+from datetime import timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.models import (
@@ -117,7 +118,7 @@ def transition_assumption(
     assumption = db.scalar(select(OperationalAssumption).where(
         OperationalAssumption.id == assumption_id,
         OperationalAssumption.organization_id == organization_id,
-    ))
+    ).with_for_update())
     if assumption is None:
         raise HTTPException(status_code=404, detail="Assumption not found")
     if actor.role != "admin":
@@ -149,10 +150,18 @@ def transition_assumption(
             raise HTTPException(status_code=409, detail="Corroboration requires two distinct source incidents")
     if to_status == "accepted" and assumption.origin == "implicit" and current != "corroborated":
         raise HTTPException(status_code=409, detail="Implicit assumptions must be corroborated before acceptance")
+    last_recorded_at = db.scalar(select(func.max(AssumptionLifecycleEvent.recorded_at)).where(
+        AssumptionLifecycleEvent.assumption_id == assumption.id,
+        AssumptionLifecycleEvent.organization_id == organization_id,
+    ))
+    recorded_at = db.scalar(select(func.clock_timestamp()))
+    if last_recorded_at is not None and recorded_at <= last_recorded_at:
+        recorded_at = last_recorded_at + timedelta(microseconds=1)
     assumption.lifecycle_status = to_status
     db.add(AssumptionLifecycleEvent(
         organization_id=organization_id, assumption_id=assumption.id,
         from_status=current, to_status=to_status, actor_user_id=actor.id, reason=reason,
+        recorded_at=recorded_at,
     ))
     db.flush()
     return assumption

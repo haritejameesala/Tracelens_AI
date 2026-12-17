@@ -40,6 +40,10 @@ class ObservabilityAdapter:
         payload = response.json()
         return payload if isinstance(payload, dict) else {"data": payload}
 
+    @staticmethod
+    def _failure_status(error: Exception) -> str:
+        return "unreachable" if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)) else "query_failed"
+
     def query(self, *, organization_id: UUID, component: Component,
               start: datetime, end: datetime) -> dict[str, Any]:
         settings = self.settings
@@ -47,7 +51,6 @@ class ObservabilityAdapter:
         org = json.dumps(str(organization_id))
         service = json.dumps(component.external_id)
         environment = json.dumps(component.environment)
-        region = json.dumps(component.region or "")
         start_epoch, end_epoch = start.timestamp(), end.timestamp()
         results: dict[str, Any] = {
             "scope": {"organization_id": str(organization_id), "component_id": str(component.id),
@@ -71,8 +74,10 @@ class ObservabilityAdapter:
             results["grafana"] = {"status": "not_configured", "data_source": "visualization_only"}
         if settings.prometheus_url:
             selectors = (f"tracelens_organization_id={org},service_name={service},"
-                         f"deployment_environment_name={environment},cloud_region={region}")
-            metrics, errors = [], []
+                         f"deployment_environment_name={environment}")
+            if component.region:
+                selectors += f",cloud_region={json.dumps(component.region)}"
+            metrics, errors, returned_samples, completed_queries = [], [], 0, 0
             for metric in ("up", "http_server_request_total", "http_server_request_duration_seconds",
                            "process_cpu_usage", "process_resident_memory_bytes"):
                 try:
@@ -81,12 +86,18 @@ class ObservabilityAdapter:
                         params={"query": f"{metric}{{{selectors}}}", "start": start_epoch,
                                 "end": end_epoch, "step": "30s"},
                     )
+                    samples = payload.get("data", {}).get("result", [])
+                    completed_queries += 1
+                    returned_samples += len(samples)
                     metrics.append({"name": metric, "status": payload.get("status", "unknown"),
-                                    "result": payload.get("data", {}).get("result", [])})
+                                    "result": samples})
                 except (httpx.HTTPError, ValueError) as exc:
                     errors.append(type(exc).__name__)
+            status = ("connected_with_data" if returned_samples else
+                      "query_failed" if errors and completed_queries == 0 else
+                      "connected_empty" if not errors else "query_failed")
             results["sources"]["prometheus"] = {
-                "status": "connected" if not errors else "partial" if metrics else "unavailable",
+                "status": status,
                 "metrics": metrics, "errors": errors,
             }
         else:
@@ -95,25 +106,28 @@ class ObservabilityAdapter:
         if settings.tempo_url:
             traceql = (f"{{ resource.tracelens.organization.id = {org} && "
                        f"resource.service.name = {service} && "
-                       f"resource.deployment.environment.name = {environment} && "
-                       f"resource.cloud.region = {region} }}")
+                       f"resource.deployment.environment.name = {environment}"
+                       + (f" && resource.cloud.region = {json.dumps(component.region)}"
+                          if component.region else "") + " }")
             try:
                 payload = self._get(f"{settings.tempo_url.rstrip('/')}/api/search", headers=headers,
                                     params={"q": traceql, "start": int(start_epoch),
                                             "end": int(end_epoch), "limit": 50})
                 results["sources"]["tempo"] = {
-                    "status": "connected", "traces": payload.get("traces", []),
+                    "status": "connected_with_data" if payload.get("traces") else "connected_empty",
+                    "traces": payload.get("traces", []),
                     "metrics": payload.get("metrics", {}),
                 }
             except (httpx.HTTPError, ValueError) as exc:
-                results["sources"]["tempo"] = {"status": "unavailable", "traces": [],
+                results["sources"]["tempo"] = {"status": self._failure_status(exc), "traces": [],
                                                 "errors": [type(exc).__name__]}
         else:
             results["sources"]["tempo"] = {"status": "not_configured", "traces": []}
 
         if settings.loki_url:
             logql = (f"{{tracelens_organization_id={org},service_name={service},"
-                    f"deployment_environment_name={environment},cloud_region={region}}}")
+                    f"deployment_environment_name={environment}"
+                    + (f",cloud_region={json.dumps(component.region)}" if component.region else "") + "}")
             try:
                 payload = self._get(
                     f"{settings.loki_url.rstrip('/')}/loki/api/v1/query_range", headers=headers,
@@ -122,11 +136,12 @@ class ObservabilityAdapter:
                             "direction": "backward"},
                 )
                 results["sources"]["loki"] = {
-                    "status": "connected" if payload.get("status") == "success" else "unavailable",
+                    "status": ("connected_with_data" if payload.get("data", {}).get("result") else
+                               "connected_empty") if payload.get("status") == "success" else "query_failed",
                     "streams": payload.get("data", {}).get("result", []),
                 }
             except (httpx.HTTPError, ValueError) as exc:
-                results["sources"]["loki"] = {"status": "unavailable", "streams": [],
+                results["sources"]["loki"] = {"status": self._failure_status(exc), "streams": [],
                                                "errors": [type(exc).__name__]}
         else:
             results["sources"]["loki"] = {"status": "not_configured", "streams": []}
@@ -189,26 +204,22 @@ def query_component_telemetry(*, organization_id: UUID, component: Component,
         organization_id=organization_id, component=component, start=lower, end=upper,
     )
     if db is not None:
-        records = db.scalars(select(EvidenceRecord).where(
-            EvidenceRecord.organization_id == organization_id,
-            EvidenceRecord.component_id == component.id,
-            EvidenceRecord.provider == "otlp",
-            EvidenceRecord.evidence_type.in_(("telemetry.traces", "telemetry.metrics", "telemetry.logs")),
-            EvidenceRecord.observed_at >= lower,
-            EvidenceRecord.observed_at <= upper,
-        ).order_by(EvidenceRecord.observed_at.desc()).limit(500))
         traces, metrics, logs = [], [], []
-        for evidence in records:
-            signal = evidence.source_metadata.get("signal")
-            item = {**evidence.payload, "evidence_id": str(evidence.id),
-                    "observed_at": evidence.observed_at.isoformat()}
-            if signal == "traces":
-                item["traceID"] = evidence.payload.get("data", {}).get("traceId")
-                traces.append(item)
-            elif signal == "metrics":
-                metrics.append(item)
-            elif signal == "logs":
-                logs.append(item)
-        result["sources"]["otlp"] = {"status": "connected" if traces or metrics or logs else "empty",
+        for signal, bucket in (("traces", traces), ("metrics", metrics), ("logs", logs)):
+            records = db.scalars(select(EvidenceRecord).where(
+                EvidenceRecord.organization_id == organization_id,
+                EvidenceRecord.component_id == component.id,
+                EvidenceRecord.provider == "otlp",
+                EvidenceRecord.evidence_type == f"telemetry.{signal}",
+                EvidenceRecord.observed_at >= lower,
+                EvidenceRecord.observed_at <= upper,
+            ).order_by(EvidenceRecord.observed_at.desc()).limit(500))
+            for evidence in records:
+                item = {**evidence.payload, "evidence_id": str(evidence.id),
+                        "observed_at": evidence.observed_at.isoformat()}
+                if signal == "traces":
+                    item["traceID"] = evidence.payload.get("data", {}).get("traceId")
+                bucket.append(item)
+        result["sources"]["otlp"] = {"status": "connected_with_data" if traces or metrics or logs else "connected_empty",
                                       "traces": traces, "metrics": metrics, "logs": logs}
     return result

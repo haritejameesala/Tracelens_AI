@@ -112,9 +112,9 @@ def _accepted_precondition(client, headers, remediation_id, component_id,
                            headers=headers, json={"to_status": "accepted", "reason": "Reviewed by test organization admin"})
     assert accepted.status_code == 200, accepted.text
     history = client.get(f"/api/v1/assumptions/{assumption['id']}/lifecycle", headers=headers)
-    assert [item["to_status"] for item in history.json()] == [
+    assert sorted(item["to_status"] for item in history.json()) == sorted([
         "candidate", "evidence_linked", *( ["corroborated"] if origin == "implicit" else [] ), "accepted"
-    ]
+    ])
     return assumption["id"]
 
 
@@ -146,7 +146,7 @@ def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(post
                  "source": "postgresql_fallback", "text": "Historical pool remediation: bounded direct PostgreSQL pool.",
                  "provenance": {"outcome_id": "outcome-orders", "incident_id": "historical-orders"}}]
     monkeypatch.setattr(investigation_service, "recall_local_experiences", lambda *args, **kwargs: recalled)
-    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content, document_id=None: "memory-orders")
+    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content, document_id=None, project_id=None: "memory-orders")
     monkeypatch.setattr(config_module, "get_settings", lambda: SimpleNamespace(hindsight_api_key=object()))
     client, sessions = postgres_api
     org, headers, project_id = _auth_and_project(client)
@@ -487,6 +487,34 @@ def test_verifier_abstains_for_missing_stale_conflicting_unverified_and_scope_mi
                                 known_at=acceptance_time - timedelta(microseconds=1))
     assert before_acceptance["verdict"] == "REQUIRES_REVALIDATION"
     assert before_acceptance["explanation"]["evaluated_preconditions"][0]["reason"] == "assumption_not_accepted"
+
+
+def test_assumption_lifecycle_events_have_strictly_increasing_known_at_order(postgres_api):
+    client, _sessions = postgres_api
+    _org, headers, project_id = _auth_and_project(client)
+    component_id = _component(client, headers, project_id, "svc:lifecycle-order", "lifecycle-order")
+    incidents = [client.post("/api/v1/incidents", headers=headers, json={
+        "project_id": project_id, "title": f"Lifecycle source {index}",
+    }).json()["id"] for index in range(2)]
+    remediation_id = _create_remediation(client, headers, project_id)
+    created = client.post(f"/api/v1/remediations/{remediation_id}/preconditions", headers=headers, json={
+        "component_id": component_id, "environment": "production", "region": "ap-south-1",
+        "precondition_key": "pool.mode", "origin": "implicit", "predicate_target": "attribute",
+        "attribute_path": "database.connection_mode", "operator": "equals", "expected": "direct",
+        "freshness_ttl_seconds": 3600, "required": True, "incident_ids": incidents,
+        "evidence_ids": [],
+    })
+    assert created.status_code == 201, created.text
+    assumption_id = created.json()["id"]
+    for status in ("evidence_linked", "corroborated", "accepted"):
+        response = client.post(f"/api/v1/assumptions/{assumption_id}/lifecycle", headers=headers,
+                               json={"to_status": status, "reason": "Lifecycle ordering regression test"})
+        assert response.status_code == 200, response.text
+    events = client.get(f"/api/v1/assumptions/{assumption_id}/lifecycle", headers=headers).json()
+    timestamps = [datetime.fromisoformat(event["recorded_at"].replace("Z", "+00:00"))
+                  for event in events]
+    assert timestamps == sorted(timestamps)
+    assert len(timestamps) == len(set(timestamps))
 
 
 def test_late_ingestion_and_same_incident_observations_do_not_leak_or_corroborate(postgres_api):

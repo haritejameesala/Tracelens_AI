@@ -1,0 +1,65 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${LAB_DB_USER:-lab}
+      POSTGRES_PASSWORD: ${LAB_DB_PASSWORD:-local-lab-only}
+      POSTGRES_DB: ${LAB_DB_NAME:-lab}
+    ports: ["127.0.0.1:55433:5432"]
+    volumes: [lab_postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LAB_DB_USER:-lab} -d ${LAB_DB_NAME:-lab}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest@sha256:60da975e9d47dd4785df5f855ee803dd54a185cc9509a6c81497b18756cabc08
+    entrypoint: ["/bin/sh", "/lab-start.sh"]
+    environment:
+      LAB_DB_USER: ${LAB_DB_USER:-lab}
+      LAB_DB_PASSWORD: ${LAB_DB_PASSWORD:-local-lab-only}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./infrastructure/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./infrastructure/pgbouncer/start.sh:/lab-start.sh:ro
+    ports: ["127.0.0.1:6432:6432"]
+
+  orders-api:
+    build: .
+    command: ["uvicorn", "app:app", "--app-dir", "applications/orders-api", "--host", "0.0.0.0", "--port", "8091"]
+    environment:
+      DATABASE_URL: ${LAB_ORDERS_DATABASE_URL:-postgresql://lab:local-lab-only@postgres:5432/lab}
+      POOLER_DATABASE_URL: ${LAB_ORDERS_POOLER_URL:-postgresql://lab:local-lab-only@pgbouncer:6432/lab}
+      ORDERS_FAIL_MODE: ${ORDERS_FAIL_MODE:-false}
+      TRACE_LENS_OTLP_ENDPOINT: ${TRACE_LENS_OTLP_ENDPOINT:-}
+      TRACE_LENS_OTLP_CREDENTIAL: ${TRACE_LENS_ORDERS_OTLP_CREDENTIAL:-}
+      SERVICE_VERSION: ${LAB_SERVICE_VERSION:-1.0.0}
+      DEPLOYMENT_ENVIRONMENT: ${LAB_DEPLOYMENT_ENVIRONMENT:-development}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports: ["127.0.0.1:8091:8091"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  legacy-worker:
+    build: .
+    command: ["python", "applications/legacy-worker/worker.py"]
+    environment:
+      DATABASE_URL: ${LAB_WORKER_DATABASE_URL:-postgresql://lab:local-lab-only@postgres:5432/lab}
+      POLL_SECONDS: 5
+      TRACE_LENS_OTLP_ENDPOINT: ${TRACE_LENS_OTLP_ENDPOINT:-}
+      TRACE_LENS_OTLP_CREDENTIAL: ${TRACE_LENS_WORKER_OTLP_CREDENTIAL:-}
+      SERVICE_VERSION: ${LAB_SERVICE_VERSION:-1.0.0}
+      DEPLOYMENT_ENVIRONMENT: ${LAB_DEPLOYMENT_ENVIRONMENT:-development}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  lab_postgres:

@@ -193,6 +193,12 @@ export function TelemetrySignalSamples({
   const logEntries = logs.flatMap((value, index) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return []
     const record = value as Record<string, unknown>
+    const data = record.data && typeof record.data === 'object' && !Array.isArray(record.data)
+      ? record.data as Record<string, unknown>
+      : {}
+    const body = data.body && typeof data.body === 'object' && !Array.isArray(data.body)
+      ? data.body as Record<string, unknown>
+      : {}
     const values = Array.isArray(record.values) ? record.values : []
     if (values.length) {
       return values.map((entry, entryIndex) => {
@@ -205,9 +211,12 @@ export function TelemetrySignalSamples({
       })
     }
     return [{
-      id: String(record.timestamp ?? index),
-      at: textField(record, ['timestamp', 'time', 'ts']),
-      message: textField(record, ['line', 'message', 'body']),
+      id: String(record.observed_at ?? record.timestamp ?? index),
+      at: textField(record, ['observed_at', 'timestamp', 'time', 'ts']),
+      message: textField(record, ['line', 'message', 'body'])
+        || textField(data, ['body'])
+        || textField(body, ['stringValue', 'asString'])
+        || (Object.keys(data).length ? JSON.stringify(data) : ''),
     }].filter(entry => entry.message)
   }).slice(0, 8)
 
@@ -283,10 +292,14 @@ export function StatusBadge({ value }: { value: string }) {
   const normalized = value.toLowerCase().replaceAll('_', '-')
   const labels: Record<string, string> = {
     connected: 'Connected',
+    'connected-with-data': 'Connected with data',
+    'connected-empty': 'Connected, no matching samples',
+    unreachable: 'Unreachable',
+    'query-failed': 'Query failed',
     synthetic: 'Synthetic sample',
     partial: 'Partially available',
     unavailable: 'Unavailable',
-    'not-configured': 'Not connected',
+    'not-configured': 'Not configured',
     'link-available': 'Link available',
     retained: 'Retained',
     'local-only': 'Local only',

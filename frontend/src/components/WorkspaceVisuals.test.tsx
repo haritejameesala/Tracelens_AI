@@ -7,6 +7,7 @@ import {
   MemoryRecallFlow,
   StatusBadge,
   TelemetryMetricList,
+  TelemetrySignalSamples,
 } from './WorkspaceVisuals'
 import type { ComponentRecord, ComponentTelemetry } from '@/lib/api'
 
@@ -66,12 +67,28 @@ describe('workspace data visualizations', () => {
           description: 'Collected one scoped observation.',
         }]} />
         <StatusBadge value="not_configured" />
+        <StatusBadge value="unreachable" />
+        <StatusBadge value="connected_empty" />
+        <StatusBadge value="query_failed" />
       </>,
     )
 
     expect(screen.getByRole('list', { name: 'Investigation timeline' })).toBeTruthy()
     expect(screen.getByText('Collected one scoped observation.')).toBeTruthy()
-    expect(screen.getByText('Not connected')).toBeTruthy()
+    expect(screen.getByText('Not configured')).toBeTruthy()
+    expect(screen.getByText('Unreachable')).toBeTruthy()
+    expect(screen.getByText('Connected, no matching samples')).toBeTruthy()
+    expect(screen.getByText('Query failed')).toBeTruthy()
+  })
+
+  it('renders structured OTLP log bodies from persisted TraceLens records', () => {
+    render(<TelemetrySignalSamples traces={[]} logs={[{
+      observed_at: '2026-12-17T12:00:00Z',
+      data: { body: { stringValue: 'synthetic order accepted' } },
+      attributes: { event: 'order.accepted' },
+    }]} />)
+
+    expect(screen.getByText('synthetic order accepted')).toBeTruthy()
   })
 
   it('explains experience-memory recall using the current query and returned count', () => {

@@ -28,6 +28,7 @@ from backend.models import (
     InvestigationRun,
     OperationalAssumption,
     Organization,
+    OTLPIngestCredential,
     Project,
     ProjectInvitation,
     ProjectMembership,
@@ -63,6 +64,8 @@ from backend.schemas import (
     InvestigationResponse,
     LoginRequest,
     OrganizationResponse,
+    OTLPIngestCredentialCreate,
+    OTLPIngestCredentialResponse,
     ProjectCreate,
     ProjectInvitationAccept,
     ProjectInvitationCreate,
@@ -271,6 +274,41 @@ def create_alert_ingest_key(payload: AlertIngestKeyCreate, user: User = Depends(
         raise HTTPException(status_code=409, detail="An ingest key with this name already exists") from exc
     return {"id": record.id, "project_id": record.project_id, "name": record.name,
             "ingest_key": raw_key, "created_at": record.created_at}
+
+
+@router.post("/otlp-ingest-credentials", response_model=OTLPIngestCredentialResponse,
+             status_code=201, tags=["telemetry"])
+def create_otlp_credential(payload: OTLPIngestCredentialCreate, user: User = Depends(current_user),
+                           db: Session = Depends(get_db)) -> dict:
+    require_project_role(db, user, payload.project_id, "project_admin")
+    raw = "tl_otlp_" + secrets.token_urlsafe(36)
+    row = OTLPIngestCredential(organization_id=user.organization_id, project_id=payload.project_id,
+                               name=payload.name, token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+                               created_by=user.id,
+                               expires_at=datetime.now(timezone.utc) + timedelta(days=payload.expires_in_days))
+    db.add(row)
+    try:
+        db.commit()
+        db.refresh(row)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Credential name already exists for this project") from exc
+    return {"id": row.id, "project_id": row.project_id, "name": row.name,
+            "credential": raw, "created_at": row.created_at, "expires_at": row.expires_at}
+
+
+@router.delete("/otlp-ingest-credentials/{credential_id}", status_code=204, tags=["telemetry"])
+def revoke_otlp_credential(credential_id: UUID, user: User = Depends(current_user),
+                           db: Session = Depends(get_db)) -> None:
+    row = db.scalar(select(OTLPIngestCredential).where(
+        OTLPIngestCredential.id == credential_id,
+        OTLPIngestCredential.organization_id == user.organization_id,
+    ).with_for_update())
+    if row is None:
+        raise HTTPException(status_code=404, detail="OTLP credential not found")
+    require_project_role(db, user, row.project_id, "project_admin")
+    row.revoked_at = datetime.now(timezone.utc)
+    db.commit()
 
 
 @router.delete("/alert-ingest-keys/{key_id}", status_code=204, tags=["alerts"])
@@ -595,7 +633,8 @@ def _retain_outcome(db: Session, record: IncidentOutcome) -> None:
         "provenance": {"source": "postgresql_incident_outcome", "outcome_id": str(record.id)},
     }, sort_keys=True)
     try:
-        record.memory_id = retain_outcome(record.organization_id, content, document_id=record.id)
+        record.memory_id = retain_outcome(record.organization_id, content,
+                                          document_id=record.id, project_id=record.project_id)
         record.memory_status = "retained"
         record.memory_error = None
     except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as exc:  # provider failure is visible and retryable
@@ -674,9 +713,19 @@ def recall_memory(payload: dict, user: User = Depends(current_user), db: Session
     query = str(payload.get("query", "")).strip()
     if not query or len(query) > 1000:
         raise HTTPException(status_code=422, detail="query must contain 1–1000 characters")
-    local = recall_local_experiences(db, user.organization_id, query)
     try:
-        memories = recall_experiences(user.organization_id, query)
+        project_id = UUID(str(payload.get("project_id")))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="project_id is required for isolated memory recall") from exc
+    project = db.scalar(select(Project).where(
+        Project.id == project_id, Project.organization_id == user.organization_id,
+    ))
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    require_project_role(db, user, project_id, "viewer")
+    local = recall_local_experiences(db, user.organization_id, query, project_id=project_id)
+    try:
+        memories = recall_experiences(user.organization_id, query, project_id=project_id)
         return {"status": "connected" if memories else "connected_empty", "memories": memories + local}
     except RuntimeError:
         return {"status": "local_only" if local else "not_configured", "memories": local}
@@ -1141,3 +1190,41 @@ def component_telemetry(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/telemetry/services", tags=["telemetry"])
+def telemetry_services(project_id: UUID, start: datetime | None = None, end: datetime | None = None,
+                       user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    """Discover registered services only when project-scoped OTLP records exist."""
+    require_project_role(db, user, project_id, "viewer")
+    upper = end or datetime.now(timezone.utc)
+    lower = start or upper - timedelta(hours=1)
+    if lower.tzinfo is None or upper.tzinfo is None or lower >= upper:
+        raise HTTPException(status_code=422, detail="Telemetry time range must be timezone-aware and start before end")
+    rows = db.execute(select(EvidenceRecord, Component).join(
+        Component, Component.id == EvidenceRecord.component_id,
+    ).where(
+        EvidenceRecord.organization_id == user.organization_id,
+        Component.project_id == project_id,
+        EvidenceRecord.provider == "otlp",
+        EvidenceRecord.evidence_type.in_(("telemetry.traces", "telemetry.metrics", "telemetry.logs")),
+        EvidenceRecord.observed_at >= lower,
+        EvidenceRecord.observed_at <= upper,
+    ).order_by(EvidenceRecord.observed_at.desc())).all()
+    services: dict[UUID, dict] = {}
+    for evidence, component in rows:
+        item = services.setdefault(component.id, {
+            "component_id": str(component.id), "project_id": str(component.project_id),
+            "service_name": component.external_id, "environment": component.environment,
+            "region": evidence.region or component.region,
+            "counts": {"traces": 0, "metrics": 0, "logs": 0},
+            "latest_observed_at": evidence.observed_at.isoformat(),
+        })
+        signal = evidence.source_metadata.get("signal")
+        if evidence.region:
+            item["region"] = evidence.region
+        if signal in item["counts"]:
+            item["counts"][signal] += 1
+    return {"project_id": str(project_id), "start": lower.isoformat(), "end": upper.isoformat(),
+            "status": "connected_with_data" if services else "connected_empty",
+            "services": list(services.values())}

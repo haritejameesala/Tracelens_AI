@@ -83,6 +83,21 @@ class AlertIngestKeyResponse(BaseModel):
     created_at: datetime
 
 
+class OTLPIngestCredentialCreate(BaseModel):
+    project_id: UUID
+    name: str = Field(min_length=2, max_length=100)
+    expires_in_days: int = Field(default=90, ge=1, le=365)
+
+
+class OTLPIngestCredentialResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    name: str
+    credential: str
+    expires_at: datetime
+    created_at: datetime
+
+
 class AlertIngestCreate(BaseModel):
     external_id: str = Field(min_length=1, max_length=300)
     component_id: UUID

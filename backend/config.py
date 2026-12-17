@@ -30,7 +30,6 @@ class Settings(BaseSettings):
     grafana_url: str | None = None
     grafana_dashboard_uid: str | None = None
     telemetry_auth_token: SecretStr | None = None
-    otlp_ingest_token: SecretStr | None = None
     telemetry_mode: str = "synthetic"
     otel_exporter_otlp_endpoint: str | None = None
 

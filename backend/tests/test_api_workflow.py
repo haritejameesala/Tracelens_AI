@@ -1,8 +1,10 @@
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import backend.config
 from backend import api as api_module
+from backend.models import User
+from backend.security import issue_token
 
 
 def test_authenticated_tenant_scoped_project_incident_evidence_workflow(postgres_api) -> None:
@@ -94,13 +96,13 @@ def test_authenticated_tenant_scoped_project_incident_evidence_workflow(postgres
     assert telemetry.json()["data_classification"] == "synthetic_fixture"
     assert {telemetry.json()["sources"][name]["status"] for name in
             ("prometheus", "tempo", "loki")} == {"synthetic"}
-    assert telemetry.json()["sources"]["otlp"]["status"] == "empty"
+    assert telemetry.json()["sources"]["otlp"]["status"] == "connected_empty"
     assert client.get(f"/api/v1/telemetry/components/{component.json()['id']}",
                       headers=other_headers).status_code == 404
 
 
 def test_confirmed_resolution_is_durable_and_memory_retention_is_tenant_scoped(postgres_api, monkeypatch) -> None:
-    client, _ = postgres_api
+    client, sessions = postgres_api
     slug = f"outcome-{uuid4().hex[:10]}"
     email = f"sre-{uuid4().hex[:8]}@example.com"
     client.post("/api/v1/auth/register", json={"organization_name": "Outcome workspace",
@@ -117,7 +119,7 @@ def test_confirmed_resolution_is_durable_and_memory_retention_is_tenant_scoped(p
         "project_id": project["id"], "title": "Connection exhaustion"}).json()
     retained = []
     monkeypatch.setattr(backend.config, "get_settings", lambda: SimpleNamespace(hindsight_api_key=object()))
-    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content, document_id=None: retained.append((org_id, content, document_id)) or "memory-1")
+    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content, document_id=None, project_id=None: retained.append((org_id, content, document_id, project_id)) or "memory-1")
     response = client.post(f"/api/v1/incidents/{incident['id']}/resolve", headers=headers, json={
         "component_id": component["id"], "root_cause": "Pool exhaustion from excess direct connections",
         "remediation": "Set bounded connection pool and restart workers",
@@ -127,8 +129,34 @@ def test_confirmed_resolution_is_durable_and_memory_retention_is_tenant_scoped(p
     assert response.json()["memory_id"] == "memory-1"
     assert retained and "architecture assumptions" in retained[0][1]
     assert str(retained[0][2]) == response.json()["id"]
+    assert str(retained[0][3]) == project["id"]
     assert client.get("/api/v1/incidents", headers=headers).json()[0]["status"] == "resolved"
     assert client.get("/api/v1/outcomes", headers=headers).json()[0]["id"] == response.json()["id"]
+    from backend.services import experience_memory
+    recall_scopes = []
+    monkeypatch.setattr(experience_memory, "recall_experiences",
+                        lambda org_id, query, project_id=None: recall_scopes.append(project_id) or [])
+    monkeypatch.setattr(experience_memory, "recall_local_experiences",
+                        lambda db, org_id, query, **scope: [{"source": "postgresql_fallback"}]
+                        if scope.get("project_id") == UUID(project["id"]) else [])
+    recall = client.post("/api/v1/memory/recall", headers=headers,
+                         json={"query": "connection pool", "project_id": project["id"]})
+    assert recall.status_code == 200, recall.text
+    assert recall_scopes == [UUID(project["id"])]
+    assert recall.json()["memories"][0]["source"] == "postgresql_fallback"
+    assert client.post("/api/v1/memory/recall", headers=headers,
+                       json={"query": "connection pool", "project_id": str(uuid4())}).status_code == 404
+    outsider = User(organization_id=UUID(project["organization_id"]),
+                    email=f"outsider-{uuid4().hex[:8]}@example.com",
+                    password_hash="unused-test-hash", role="member")
+    with sessions() as db:
+        db.add(outsider)
+        db.flush()
+        outsider_token, _ = issue_token(outsider)
+        db.commit()
+    assert client.post("/api/v1/memory/recall",
+                       headers={"Authorization": f"Bearer {outsider_token}"},
+                       json={"query": "connection pool", "project_id": project["id"]}).status_code == 404
     assert client.post(f"/api/v1/incidents/{incident['id']}/resolve", headers=headers, json={
         "component_id": component["id"], "root_cause": "duplicate attempt", "remediation": "no-op",
         "outcome": "no-op"}).status_code == 409

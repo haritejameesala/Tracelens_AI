@@ -34,9 +34,15 @@ def _ensure_bank(client: httpx.Client, base: str, headers: dict[str, str], bank_
     response.raise_for_status()
 
 
-def retain_outcome(organization_id: UUID, text: str, document_id: UUID | str | None = None) -> str | None:
+def _bank_id(organization_id: UUID, project_id: UUID | None = None) -> str:
+    # Project banks isolate experiences across projects in one organization.
+    return f"org-{organization_id}-project-{project_id}" if project_id else f"org-{organization_id}"
+
+
+def retain_outcome(organization_id: UUID, text: str, document_id: UUID | str | None = None,
+                   project_id: UUID | None = None) -> str | None:
     base, headers = _base_and_headers()
-    bank_id = f"org-{organization_id}"
+    bank_id = _bank_id(organization_id, project_id)
     with httpx.Client(timeout=8.0) as client:
         _ensure_bank(client, base, headers, bank_id)
         response = client.post(
@@ -59,7 +65,7 @@ def recall_experiences(organization_id: UUID, query: str, limit: int = 10,
                        project_id: UUID | None = None, component_id: UUID | None = None,
                        environment: str | None = None) -> list[dict[str, Any]]:
     base, headers = _base_and_headers()
-    bank_id = f"org-{organization_id}"
+    bank_id = _bank_id(organization_id, project_id)
     with httpx.Client(timeout=5.0) as client:
         _ensure_bank(client, base, headers, bank_id)
         response = client.post(

@@ -108,3 +108,10 @@ def test_recall_filters_structured_scope_and_keeps_provenance(monkeypatch) -> No
     assert memories[0]["source"] == "hindsight_cloud"
     assert memories[0]["incident_id"] == "inc-1"
     assert memories[0]["relevance"] == 0.91
+
+
+def test_project_banks_are_isolated_within_an_organization() -> None:
+    organization_id, project_a, project_b = uuid4(), uuid4(), uuid4()
+    assert experience_memory._bank_id(organization_id, project_a) != experience_memory._bank_id(
+        organization_id, project_b)
+    assert experience_memory._bank_id(organization_id, project_a).startswith(f"org-{organization_id}-project-")
