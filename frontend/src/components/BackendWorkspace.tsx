@@ -65,6 +65,13 @@ export function BackendWorkspace() {
   const [newIngestKey, setNewIngestKey] = useState('')
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false)
 
+  const [otlpCredentials, setOtlpCredentials] = useState<Array<{id:string;name:string;trust_classification:string;expires_at:string;revoked_at:string|null;created_at:string}>>([])
+  const [newOtlpCredential, setNewOtlpCredential] = useState('')
+  const [otlpName, setOtlpName] = useState('tracelens-e2e-synthetic')
+  const [otlpExpiry, setOtlpExpiry] = useState('30')
+  const [teamMembers, setTeamMembers] = useState<Array<{user_id:string;email:string;role:string}>>([])
+  const [inviteResult, setInviteResult] = useState('')
+
   const activeProject = projects.find(x => x.id === projectId)
   const projectComponents = useMemo(() => components.filter(x => x.project_id === projectId), [components, projectId])
   const activeComponent = components.find(x => x.id === componentId && x.project_id === projectId)
@@ -108,7 +115,7 @@ export function BackendWorkspace() {
       .catch(e => { if (active) setError(e instanceof Error ? e.message : 'Project workflows could not be loaded') })
     return () => { active = false }
   }, [session, projectId])
-  useEffect(() => { setInvestigation(null); setTelemetry(null); setEvents([]); setArchitectureState(null); setVerdicts({}); setRemediations([]) }, [componentId, incidentId])
+  useEffect(() => { setOtlpCredentials([]); setTeamMembers([]); setNewOtlpCredential(''); setInviteResult(''); setInvestigation(null); setTelemetry(null); setEvents([]); setArchitectureState(null); setVerdicts({}); setRemediations([]) }, [componentId, incidentId])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setSearchOpen(true) }
@@ -117,6 +124,48 @@ export function BackendWorkspace() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+
+
+  async function loadProjectAdmin() {
+    if (!session || !projectId) return
+    setBusy(true); setError('')
+    try {
+      const [credentials, members] = await Promise.all([
+        apiRequest<typeof otlpCredentials>(`/api/v1/otlp-ingest-credentials?project_id=${encodeURIComponent(projectId)}`, session.token),
+        apiRequest<typeof teamMembers>(`/api/v1/projects/${projectId}/members`, session.token),
+      ])
+      setOtlpCredentials(credentials); setTeamMembers(members)
+    } catch (e) { setError(e instanceof Error ? e.message : 'Project administration data could not be loaded') }
+    finally { setBusy(false) }
+  }
+  async function createOtlpCredential(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); if (!session || !projectId) return
+    const fd = new FormData(e.currentTarget); setBusy(true); setError(''); setNewOtlpCredential('')
+    try {
+      const result = await apiRequest<{credential:string}>('/api/v1/otlp-ingest-credentials',session.token,{method:'POST',body:JSON.stringify({
+        project_id:projectId,name:String(fd.get('name')),expires_in_days:Number(fd.get('expires_in_days')),trust_classification:'synthetic_lab'
+      })})
+      setNewOtlpCredential(result.credential); e.currentTarget.reset(); await loadProjectAdmin()
+      setNotice('Synthetic OTLP credential created. Copy it now; it is shown only once.')
+    } catch(e) { setError(e instanceof Error?e.message:'Credential creation failed') }
+    finally { setBusy(false) }
+  }
+  async function revokeOtlpCredential(id:string) {
+    if (!session || !window.confirm('Revoke this OTLP credential? Ingestion using it will stop immediately.')) return
+    setBusy(true); setError('')
+    try { await apiRequest<void>(`/api/v1/otlp-ingest-credentials/${id}`,session.token,{method:'DELETE'}); await loadProjectAdmin(); setNotice('OTLP credential revoked.') }
+    catch(e) { setError(e instanceof Error?e.message:'Credential revocation failed') }
+    finally { setBusy(false) }
+  }
+  async function inviteProjectMember(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault(); if(!session||!projectId)return
+    const fd=new FormData(e.currentTarget); setBusy(true); setError(''); setInviteResult('')
+    try {
+      const result=await apiRequest<{invitation_token:string;email:string;expires_at:string}>(`/api/v1/projects/${projectId}/invitations`,session.token,{method:'POST',body:JSON.stringify({project_id:projectId,email:fd.get('email'),role:fd.get('role')})})
+      setInviteResult(result.invitation_token); e.currentTarget.reset(); await loadProjectAdmin(); setNotice(`Invitation created for ${result.email}. Share the one-time token securely.`)
+    } catch(e) {setError(e instanceof Error?e.message:'Invitation creation failed')}
+    finally {setBusy(false)}
+  }
 
   async function loadInvestigations() {
     if (!session) return
@@ -266,7 +315,23 @@ export function BackendWorkspace() {
   {activeProject&&page==='Experience memory'&&<><div className="tl-section-intro"><div><h2>Experience memory</h2><p>Confirmed outcomes are retained per organization. Historical memory is advisory; the Arbiter remains authoritative.</p></div></div><AppCard><form className="tl-inline-form" onSubmit={e=>{e.preventDefault();void recall()}}><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Recall similar incidents"/><button disabled={busy}>Recall from Hindsight</button></form><div className="tl-memory-status">Hindsight status: <b>{memoryStatus}</b>{memoryStatus==='not_configured'&&<span> · local confirmed outcomes remain available</span>}</div>{memories.map((m,i)=><article className="tl-memory" key={m.id||i}><Brain size={16}/><div><b>Recalled experience</b><p>{m.text}</p><small>{m.id}</small></div></article>)}{!memories.length&&<Empty text="Run recall to search Hindsight Cloud. Provider failures remain visible; local post-mortems are listed below."/>}</AppCard><AppCard><CardHead title="Locally confirmed incident outcomes"/>{outcomes.map(o=><div className="tl-outcome-row" key={o.id}><div><b>{incidents.find(i=>i.id===o.incident_id)?.title??'Incident outcome'}</b><small>{o.root_cause}</small><small>Memory: {o.memory_status}{o.memory_error?` · ${o.memory_error}`:''}</small></div>{o.memory_status!=='retained'&&<button className="tl-secondary" onClick={()=>void apiRequest<Outcome>(`/api/v1/outcomes/${o.id}/retain`,session.token,{method:'POST'}).then(()=>refresh(session.token,true)).catch(e=>setError(String(e)))}>Retry retention</button>}</div>)}{!outcomes.length&&<Empty text="Resolved incidents become confirmed local experiences here."/>}</AppCard></>}
   {activeProject&&page==='Post-mortems'&&<><div className="tl-section-intro"><div><h2>Post-mortems</h2><p>Resolution records capture engineer-confirmed root cause, action, outcome and lessons.</p></div></div>{outcomes.map(o=><AppCard key={o.id}><span className="eyebrow">CONFIRMED · {date(o.confirmed_at)}</span><h3>{incidents.find(i=>i.id===o.incident_id)?.title??'Resolved incident'}</h3><p><b>Root cause</b> · {o.root_cause}</p><p><b>Remediation</b> · {o.remediation}</p><p><b>Outcome</b> · {o.outcome}</p><p><b>Lessons</b> · {o.lessons||'—'}</p><span className="tl-memory-status">Hindsight: {o.memory_status}</span></AppCard>)}{!outcomes.length&&<AppCard><Empty text="No confirmed post-mortems. Resolve an incident from its incident workspace."/></AppCard>}</>}
   {activeProject&&page==='Reports'&&<><div className="tl-section-intro"><div><h2>Operational reports</h2><p>Project-level summaries are computed from persisted incidents, investigations and confirmed outcomes.</p></div><button className="tl-secondary" onClick={()=>void loadInvestigations()} disabled={busy}>Refresh report data</button></div><div className="tl-stat-grid"><Stat label="Incidents recorded" value={String(projectIncidents.length)} icon={<Siren/>}/><Stat label="Open incidents" value={String(openCount)} icon={<AlertTriangle/>}/><Stat label="Investigations loaded" value={String(investigations.length)} icon={<Workflow/>}/><Stat label="Confirmed outcomes" value={String(outcomes.length)} icon={<CheckCircle2/>}/></div><AppCard><CardHead title="Confirmed learning" action="View post-mortems" onClick={()=>setPage('Post-mortems')}/>{outcomes.slice(0,8).map(o=><div className="tl-outcome-row" key={o.id}><CheckCircle2 size={16}/><div><b>{incidents.find(i=>i.id===o.incident_id)?.title??'Incident outcome'}</b><small>{o.root_cause}</small></div><span className="tl-health">{o.memory_status}</span></div>)}{!outcomes.length&&<Empty text="No outcome records are available for this project."/>}</AppCard></>}
-  {activeProject&&page==='Team & settings'&&<><div className="tl-section-intro"><div><h2>Workspace settings</h2><p>Organization scoped session, current project, and data boundaries.</p></div></div><AppCard><h3>{org?.name}</h3><p>Organization slug <code>{org?.slug}</code> · session user <code>{profile?.email??session.email}</code> · role <b>{profile?.role??'loading'}</b></p><p>API access is scoped to the authenticated organization. Organization administrators can review and accept operational assumptions.</p><label className="tl-label">Project<select value={projectId} onChange={e=>setProjectId(e.target.value)}>{projects.map(p=><option key={p.id} value={p.id}>{p.name} · {p.slug}</option>)}</select></label><form className="tl-inline-form" onSubmit={e=>void formPost<Project>(e,'/api/v1/projects',fd=>({name:fd.get('name'),slug:fd.get('slug')}),'Project created.')}><input name="name" required placeholder="New project name"/><input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="new-project"/><button disabled={busy}>Create project</button></form><div className="tl-callout"><ShieldCheck size={16}/>Remediations are advisory and read-only. Operational changes require human approval.</div></AppCard></>}
+  
+  {activeProject&&page==='Team & settings'&&<><div className="tl-section-intro"><div><h2>Workspace settings</h2><p>Organization scope, project lifecycle, team access, and ingestion credentials.</p></div><button className="tl-secondary" onClick={()=>void loadProjectAdmin()} disabled={busy}>Refresh settings</button></div>
+    <AppCard><h3>{org?.name}</h3><p>Organization slug <code>{org?.slug}</code> · session user <code>{profile?.email??session.email}</code> · role <b>{profile?.role??'loading'}</b></p><p>All management operations are scoped to your authenticated organization and selected project.</p><label className="tl-label">Project<select value={projectId} onChange={e=>setProjectId(e.target.value)}>{projects.map(p=><option key={p.id} value={p.id}>{p.name} · {p.slug}</option>)}</select></label>
+      <form className="tl-inline-form" onSubmit={e=>void formPost<Project>(e,'/api/v1/projects',fd=>({name:fd.get('name'),slug:fd.get('slug')}),'Project created.',()=>void refresh(session.token,true))}><input name="name" required placeholder="New project name"/><input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="new-project"/><button disabled={busy||profile?.role!=='admin'}>Create project</button></form>
+      <p className="tl-muted">Project deletion is unavailable: the backend currently exposes create/list only. No delete control is shown to avoid a misleading or unsafe action.</p>
+    </AppCard>
+    <AppCard><div className="tl-card-head"><h3>OTLP ingestion credentials</h3><button className="tl-link" onClick={()=>void loadProjectAdmin()}>Load credentials ↻</button></div><p className="tl-muted">Create project-scoped synthetic credentials for test workloads. Production credentials require a separate explicit trust review.</p>
+      <form className="tl-inline-form" onSubmit={createOtlpCredential}><input name="name" required minLength={2} maxLength={100} defaultValue={otlpName} placeholder="Credential name"/><select name="expires_in_days" defaultValue={otlpExpiry}><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="180">180 days</option><option value="365">365 days</option></select><button disabled={busy||!projectId||profile?.role!=='admin'}>Create synthetic credential</button></form>
+      {newOtlpCredential&&<div className="tl-callout"><b>Copy this credential now — it cannot be retrieved again.</b><code>{newOtlpCredential}</code><button className="tl-link" onClick={()=>void navigator.clipboard?.writeText(newOtlpCredential)}>Copy credential</button></div>}
+      {otlpCredentials.map(c=><div className="tl-alert-row" key={c.id}><ShieldCheck size={17}/><div className="tl-alert-copy"><b>{c.name}</b><small>{c.trust_classification} · expires {date(c.expires_at)} · created {date(c.created_at)} · {c.revoked_at?'revoked':'active'}</small></div>{!c.revoked_at&&<button className="tl-secondary" onClick={()=>void revokeOtlpCredential(c.id)}>Revoke</button>}</div>)}
+      {!otlpCredentials.length&&<Empty text="Load credentials to view this project's OTLP credential inventory."/>}
+    </AppCard>
+    <AppCard><h3>Team access</h3><form className="tl-inline-form" onSubmit={inviteProjectMember}><input name="email" type="email" required placeholder="teammate@example.com"/><select name="role" defaultValue="viewer"><option value="viewer">Viewer</option><option value="engineer">Engineer</option><option value="project_admin">Project admin</option></select><button disabled={busy||!projectId||profile?.role!=='admin'}>Create invitation</button></form>
+      {inviteResult&&<div className="tl-callout"><b>Share this invitation token securely.</b><code>{inviteResult}</code><button className="tl-link" onClick={()=>void navigator.clipboard?.writeText(inviteResult)}>Copy token</button></div>}
+      {teamMembers.map(m=><div className="tl-event" key={m.user_id}><Users size={15}/><span><b>{m.email}</b><small>{m.role}</small></span></div>)}{!teamMembers.length&&<Empty text="Load settings to view project members. Invitations are created with a one-time acceptance token."/>}
+    </AppCard><div className="tl-callout"><ShieldCheck size={16}/>Remediations are advisory and read-only. Operational changes require human approval.</div></>}
+
   <footer className="tl-footer"><span><i/> {telemetry?.sources.prometheus.status==='synthetic'?'Synthetic telemetry fixture':'Telemetry integration status shown per query'}</span><span>TraceLens 2.0 · Architecture-aware incident response</span></footer>
   </main></div>
 }
