@@ -80,8 +80,7 @@ async def ingest_otlp(signal: str, request: Request, db: Session = Depends(get_d
             raise HTTPException(status_code=415, detail="OTLP/HTTP content type must be JSON or protobuf")
         if not isinstance(payload, dict):
             raise TypeError("OTLP body must be a JSON object")
-        count = persist_otlp(db, payload, signal, organization_id=credential.organization_id,
-                             project_id=credential.project_id)
+        count = persist_otlp(db, payload, signal, credential=credential)
         if content_type == "application/json":
             return Response(content=json.dumps({"partialSuccess": {}, "accepted": count}),
                             media_type=response_content_type,

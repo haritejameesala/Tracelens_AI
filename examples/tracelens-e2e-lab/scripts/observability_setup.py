@@ -7,6 +7,7 @@ import secrets
 import string
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -14,7 +15,9 @@ LAB_ROOT = Path(__file__).resolve().parents[1]
 LOCAL = LAB_ROOT / ".local"
 API_URL = os.environ.get("TRACE_LENS_API_URL", "http://127.0.0.1:8000").rstrip("/")
 EMAIL = "observability-admin@example.com"
-PASSWORD = secrets.token_urlsafe(24)
+PASSWORD = os.environ.get("TRACE_LENS_DEMO_PASSWORD", "")
+DATABASE_URL = os.environ.get("TRACE_LENS_DATABASE_URL", "")
+GRAFANA_PASSWORD = os.environ.get("GRAFANA_ADMIN_PASSWORD", "")
 SLUG_SUFFIX = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(8))
 ORG_SLUG = f"observability-lab-{SLUG_SUFFIX}"
 PROJECT_SLUG = "live-observability"
@@ -46,6 +49,14 @@ def update_optional_provider_credentials() -> None:
 
 
 def setup() -> None:
+    if urlsplit(API_URL).hostname not in {"127.0.0.1", "localhost", "::1"}:
+        raise SystemExit("Observability setup only supports a local TraceLens API; refusing remote target")
+    if len(PASSWORD) < 16:
+        raise SystemExit("Set TRACE_LENS_DEMO_PASSWORD to a development-only password of at least 16 characters")
+    if not DATABASE_URL:
+        raise SystemExit("Set TRACE_LENS_DATABASE_URL to the isolated local TraceLens PostgreSQL URL")
+    if len(GRAFANA_PASSWORD) < 16:
+        raise SystemExit("Set GRAFANA_ADMIN_PASSWORD to a local Grafana password of at least 16 characters")
     LOCAL.mkdir(mode=0o700, parents=True, exist_ok=True)
     with httpx.Client(timeout=10) as client:
         _request(client, "POST", "/api/v1/auth/register", json={
@@ -71,18 +82,18 @@ def setup() -> None:
             "kind": "service", "environment": ENVIRONMENT,
         }).json()
         orders_credential = _request(client, "POST", "/api/v1/otlp-ingest-credentials",
-            headers=headers, json={"project_id": project["id"], "name": "lab-orders-api"}).json()
+            headers=headers, json={"project_id": project["id"], "name": "lab-orders-api",
+                                  "trust_classification": "synthetic_lab"}).json()
         worker_credential = _request(client, "POST", "/api/v1/otlp-ingest-credentials",
-            headers=headers, json={"project_id": project["id"], "name": "lab-legacy-worker"}).json()
+            headers=headers, json={"project_id": project["id"], "name": "lab-legacy-worker",
+                                  "trust_classification": "synthetic_lab"}).json()
         ingest = _request(client, "POST", "/api/v1/alert-ingest-keys", headers=headers, json={
             "project_id": project["id"], "name": "alertmanager-live-lab",
         }).json()
-
-    grafana_password = secrets.token_urlsafe(20)
     values = {
         "APP_ENV": "development",
         "APP_NAME": "TraceLens 2.0 Observability Lab",
-        "DATABASE_URL": "postgresql+psycopg://tracelens:tracelens@127.0.0.1:55432/tracelens",
+        "DATABASE_URL": DATABASE_URL,
         "AUTH_SECRET": secrets.token_urlsafe(48),
         "CORS_ORIGINS": "http://localhost:5174",
         "TELEMETRY_MODE": "providers",
@@ -110,8 +121,8 @@ def setup() -> None:
         "TRACELENS_ALERTMANAGER_KEY": ingest["ingest_key"],
         "TRACELENS_DEMO_EMAIL": EMAIL,
         "TRACELENS_DEMO_PASSWORD": PASSWORD,
-        "GF_SECURITY_ADMIN_PASSWORD": grafana_password,
-        "GRAFANA_ADMIN_PASSWORD": grafana_password,
+        "GF_SECURITY_ADMIN_PASSWORD": GRAFANA_PASSWORD,
+        "GRAFANA_ADMIN_PASSWORD": GRAFANA_PASSWORD,
         "LIVE_LAB_ORG_SLUG": ORG_SLUG,
         "LIVE_LAB_API_URL": API_URL,
         "LIVE_LAB_FRONTEND_URL": "http://localhost:5174",
@@ -120,7 +131,7 @@ def setup() -> None:
         "LIVE_LAB_ALERTMANAGER_URL": "http://localhost:9093",
         "LIVE_LAB_DEMO_APP_URL": "http://localhost:8090",
         "LIVE_LAB_GRAFANA_USER": "admin",
-        "LIVE_LAB_GRAFANA_PASSWORD": grafana_password,
+        "LIVE_LAB_GRAFANA_PASSWORD": GRAFANA_PASSWORD,
     }
     env_file = LOCAL / "observability.env"
     env_file.write_text("".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8")

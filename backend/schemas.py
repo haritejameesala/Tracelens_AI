@@ -87,15 +87,62 @@ class OTLPIngestCredentialCreate(BaseModel):
     project_id: UUID
     name: str = Field(min_length=2, max_length=100)
     expires_in_days: int = Field(default=90, ge=1, le=365)
+    trust_classification: Literal["production", "synthetic_lab"]
+    trust_review_note: str | None = Field(default=None, min_length=8, max_length=500)
+
+    @model_validator(mode="after")
+    def production_classification_requires_explicit_review(self):
+        if self.trust_classification == "production" and not self.trust_review_note:
+            raise ValueError("Production credentials require an explicit trust review note")
+        return self
+
+    @field_validator("trust_review_note")
+    @classmethod
+    def trust_review_note_must_not_be_whitespace(cls, value: str | None) -> str | None:
+        if value is not None:
+            value = value.strip()
+            if len(value) < 8:
+                raise ValueError("Trust review note must contain meaningful text")
+        return value
 
 
 class OTLPIngestCredentialResponse(BaseModel):
     id: UUID
     project_id: UUID
     name: str
+    trust_classification: Literal["production", "synthetic_lab"]
     credential: str
     expires_at: datetime
     created_at: datetime
+    trust_reviewed_at: datetime | None = None
+    trust_reviewed_by: UUID | None = None
+
+
+class OTLPIngestCredentialSummary(BaseModel):
+    id: UUID
+    project_id: UUID
+    name: str
+    trust_classification: Literal["pending_review", "production", "synthetic_lab"]
+    expires_at: datetime
+    revoked_at: datetime | None
+    created_at: datetime
+    created_by: UUID | None
+    trust_reviewed_at: datetime | None
+    trust_reviewed_by: UUID | None
+    trust_review_note: str | None
+    model_config = ConfigDict(from_attributes=True)
+
+
+class OTLPIngestCredentialTrustReview(BaseModel):
+    note: str = Field(min_length=8, max_length=500)
+
+    @field_validator("note")
+    @classmethod
+    def note_must_not_be_whitespace(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 8:
+            raise ValueError("Trust review note must contain meaningful text")
+        return value
 
 
 class AlertIngestCreate(BaseModel):
@@ -485,6 +532,14 @@ class InvestigationCreate(BaseModel):
     environment: str = Field(min_length=1, max_length=100)
     region: str | None = Field(default=None, max_length=100)
     query: str = Field(default="", max_length=300)
+
+
+class SimulationInvestigationCreate(BaseModel):
+    """Only scope identifiers are client-controlled; scenario/evidence stay server-defined."""
+    incident_id: UUID
+    component_id: UUID
+    environment: str = Field(min_length=1, max_length=100)
+    region: str | None = Field(default=None, max_length=100)
 
 
 class InvestigationResponse(BaseModel):

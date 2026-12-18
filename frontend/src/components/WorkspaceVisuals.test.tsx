@@ -70,6 +70,8 @@ describe('workspace data visualizations', () => {
         <StatusBadge value="unreachable" />
         <StatusBadge value="connected_empty" />
         <StatusBadge value="query_failed" />
+        <StatusBadge value="insufficiently_scoped" />
+        <StatusBadge value="partial" />
       </>,
     )
 
@@ -77,8 +79,10 @@ describe('workspace data visualizations', () => {
     expect(screen.getByText('Collected one scoped observation.')).toBeTruthy()
     expect(screen.getByText('Not configured')).toBeTruthy()
     expect(screen.getByText('Unreachable')).toBeTruthy()
+    expect(screen.getByText('Partial provider query success')).toBeTruthy()
     expect(screen.getByText('Connected, no matching samples')).toBeTruthy()
     expect(screen.getByText('Query failed')).toBeTruthy()
+    expect(screen.getByText('Insufficient project scope')).toBeTruthy()
   })
 
   it('renders structured OTLP log bodies from persisted TraceLens records', () => {

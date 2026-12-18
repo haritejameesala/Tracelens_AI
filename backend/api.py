@@ -29,6 +29,7 @@ from backend.models import (
     OperationalAssumption,
     Organization,
     OTLPIngestCredential,
+    OTLPIngestCredentialTrustEvent,
     Project,
     ProjectInvitation,
     ProjectMembership,
@@ -66,6 +67,8 @@ from backend.schemas import (
     OrganizationResponse,
     OTLPIngestCredentialCreate,
     OTLPIngestCredentialResponse,
+    OTLPIngestCredentialSummary,
+    OTLPIngestCredentialTrustReview,
     ProjectCreate,
     ProjectInvitationAccept,
     ProjectInvitationCreate,
@@ -75,6 +78,7 @@ from backend.schemas import (
     RegisterRequest,
     RemediationCreate,
     RemediationResponse,
+    SimulationInvestigationCreate,
     TokenResponse,
     VerificationRequest,
     VerificationResponse,
@@ -96,6 +100,7 @@ from backend.services.authorization import project_role, require_project_role, v
 from backend.services.evidence import record_untrusted_evidence
 from backend.services.experience_memory import retain_outcome
 from backend.services.investigation import run_investigation
+from backend.services.simulation import run_controlled_adversarial
 from backend.services.telemetry import query_component_telemetry
 from backend.services.verifier import verify_remediation
 
@@ -282,19 +287,75 @@ def create_otlp_credential(payload: OTLPIngestCredentialCreate, user: User = Dep
                            db: Session = Depends(get_db)) -> dict:
     require_project_role(db, user, payload.project_id, "project_admin")
     raw = "tl_otlp_" + secrets.token_urlsafe(36)
+    now = datetime.now(timezone.utc)
+    production = payload.trust_classification == "production"
+    review_note = payload.trust_review_note if production else None
     row = OTLPIngestCredential(organization_id=user.organization_id, project_id=payload.project_id,
-                               name=payload.name, token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+                               name=payload.name, trust_classification=payload.trust_classification,
+                               token_hash=hashlib.sha256(raw.encode()).hexdigest(),
                                created_by=user.id,
-                               expires_at=datetime.now(timezone.utc) + timedelta(days=payload.expires_in_days))
+                               expires_at=now + timedelta(days=payload.expires_in_days),
+                               trust_reviewed_at=now if production else None,
+                               trust_reviewed_by=user.id if production else None,
+                               trust_review_note=review_note)
     db.add(row)
     try:
+        db.flush()
+        db.add(OTLPIngestCredentialTrustEvent(
+            credential_id=row.id, reviewer_id=user.id,
+            decision="created_production" if production else "created_synthetic_lab",
+            note=review_note or "Explicit synthetic_lab classification at credential creation",
+        ))
         db.commit()
         db.refresh(row)
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="Credential name already exists for this project") from exc
     return {"id": row.id, "project_id": row.project_id, "name": row.name,
-            "credential": raw, "created_at": row.created_at, "expires_at": row.expires_at}
+            "trust_classification": row.trust_classification,
+            "credential": raw, "created_at": row.created_at, "expires_at": row.expires_at,
+            "trust_reviewed_at": row.trust_reviewed_at,
+            "trust_reviewed_by": row.trust_reviewed_by}
+
+
+@router.get("/otlp-ingest-credentials", response_model=list[OTLPIngestCredentialSummary],
+            tags=["telemetry"])
+def list_otlp_credentials(project_id: UUID = Query(...), user: User = Depends(current_user),
+                          db: Session = Depends(get_db)) -> list[OTLPIngestCredential]:
+    require_project_role(db, user, project_id, "project_admin")
+    return list(db.scalars(select(OTLPIngestCredential).where(
+        OTLPIngestCredential.organization_id == user.organization_id,
+        OTLPIngestCredential.project_id == project_id,
+    ).order_by(OTLPIngestCredential.created_at.desc())))
+
+
+@router.post("/otlp-ingest-credentials/{credential_id}/approve-production",
+             response_model=OTLPIngestCredentialSummary, tags=["telemetry"])
+def approve_otlp_credential(credential_id: UUID, payload: OTLPIngestCredentialTrustReview,
+                            user: User = Depends(current_user),
+                            db: Session = Depends(get_db)) -> OTLPIngestCredential:
+    row = db.scalar(select(OTLPIngestCredential).where(
+        OTLPIngestCredential.id == credential_id,
+        OTLPIngestCredential.organization_id == user.organization_id,
+    ).with_for_update())
+    if row is None:
+        raise HTTPException(status_code=404, detail="OTLP credential not found")
+    require_project_role(db, user, row.project_id, "project_admin")
+    now = datetime.now(timezone.utc)
+    if row.trust_classification != "pending_review":
+        raise HTTPException(status_code=409, detail="Only credentials pending review can be approved")
+    if row.revoked_at is not None or row.expires_at <= now:
+        raise HTTPException(status_code=409, detail="Revoked or expired credentials cannot be approved")
+    row.trust_classification = "production"
+    row.trust_reviewed_at = now
+    row.trust_reviewed_by = user.id
+    row.trust_review_note = payload.note
+    db.add(OTLPIngestCredentialTrustEvent(
+        credential_id=row.id, reviewer_id=user.id, decision="approved_production", note=payload.note,
+    ))
+    db.commit()
+    db.refresh(row)
+    return row
 
 
 @router.delete("/otlp-ingest-credentials/{credential_id}", status_code=204, tags=["telemetry"])
@@ -1097,6 +1158,36 @@ def investigate_incident(incident_id: UUID, payload: InvestigationCreate,
             "component_id": str(payload.component_id),
         })
         raise HTTPException(status_code=503, detail="Investigation could not be completed") from exc
+
+
+@router.post("/projects/{project_id}/simulations/{scenario_key}/investigations",
+             response_model=InvestigationResponse, status_code=201, tags=["simulations"])
+def investigate_simulation(project_id: UUID, scenario_key: str, payload: SimulationInvestigationCreate,
+                           user: User = Depends(current_user),
+                           db: Session = Depends(get_db)) -> InvestigationRun:
+    """Persist a server-defined synthetic report without provider writes or Hindsight calls."""
+    from backend.services.simulation import SCENARIO_KEY
+
+    if scenario_key != SCENARIO_KEY:
+        raise HTTPException(status_code=404, detail="Simulation scenario not found")
+    require_project_role(db, user, project_id, "engineer")
+    try:
+        report = run_controlled_adversarial(
+            db, organization_id=user.organization_id, project_id=project_id,
+            incident_id=payload.incident_id, component_id=payload.component_id,
+            environment=payload.environment, region=payload.region,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    run = InvestigationRun(
+        organization_id=user.organization_id, project_id=project_id,
+        incident_id=payload.incident_id, component_id=payload.component_id,
+        actor_user_id=user.id, status="completed", report=report,
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    return run
 
 
 @router.post("/incidents/{incident_id}/investigation-jobs", response_model=InvestigationJobResponse,

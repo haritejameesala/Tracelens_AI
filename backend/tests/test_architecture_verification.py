@@ -517,6 +517,39 @@ def test_assumption_lifecycle_events_have_strictly_increasing_known_at_order(pos
     assert len(timestamps) == len(set(timestamps))
 
 
+def test_read_only_project_user_cannot_approve_operational_assumption(postgres_api):
+    client, sessions = postgres_api
+    org, headers, project_id = _auth_and_project(client)
+    component_id = _component(client, headers, project_id, "svc:approval-policy", "approval-policy")
+    incident = client.post("/api/v1/incidents", headers=headers, json={
+        "project_id": project_id, "title": "Approval policy source",
+    }).json()
+    remediation_id = _create_remediation(client, headers, project_id, "Approval policy remediation")
+    assumption = client.post(f"/api/v1/remediations/{remediation_id}/preconditions", headers=headers, json={
+        "component_id": component_id, "environment": "production", "region": "ap-south-1",
+        "precondition_key": "admin-approved", "origin": "explicit", "predicate_target": "attribute",
+        "attribute_path": "service.connection_mode", "operator": "equals", "expected": "pooled",
+        "freshness_ttl_seconds": 3600, "incident_ids": [incident["id"]],
+    }).json()
+    from backend.models import ProjectMembership, User
+    from backend.security import issue_token
+    with sessions() as db:
+        viewer = User(organization_id=UUID(org["id"]), email=f"viewer-{uuid4().hex[:8]}@example.com",
+                      password_hash="unused", role="member")
+        db.add(viewer)
+        db.flush()
+        db.add(ProjectMembership(organization_id=UUID(org["id"]), project_id=UUID(project_id),
+                                 user_id=viewer.id, role="viewer"))
+        token, _ = issue_token(viewer)
+        db.commit()
+    response = client.post(f"/api/v1/assumptions/{assumption['id']}/lifecycle",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"to_status": "accepted", "reason": "Unapproved attempted transition"})
+    assert response.status_code == 403
+    history = client.get(f"/api/v1/assumptions/{assumption['id']}/lifecycle", headers=headers).json()
+    assert [event["to_status"] for event in history] == ["candidate"]
+
+
 def test_late_ingestion_and_same_incident_observations_do_not_leak_or_corroborate(postgres_api):
     client, sessions = postgres_api
     org, headers, project_id = _auth_and_project(client)

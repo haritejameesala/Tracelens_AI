@@ -73,18 +73,30 @@ export interface Investigation {
     verification: Array<{ verification_id: string; remediation_id: string; verdict: Verification['verdict']; explanation: Record<string, unknown> }>
     timeline: Array<{ type: string; at: string; description: string }>
     provenance: { evidence_ids: string[]; telemetry_refs?: string[]; architecture_event_ids: string[]; component_id: string; environment: string; region: string | null }
+    lead_investigation?: Record<string, unknown>
+    blind_challenger?: Record<string, unknown>
+    falsification_challenger?: Record<string, unknown>
+    arbitration?: Record<string, unknown>
+    mode?: string
+    data_classification?: string
+    scenario_key?: string
+    verification_status?: string
+    evidence?: Array<{ id: string; type: string; provider: string; observed_at: string;
+      authority: string; source_kind: string; verified_at: string | null;
+      environment: string; region: string | null; simulation_only: boolean;
+      provider_connected: boolean; payload: Record<string, unknown> }>
   }
   created_at: string
 }
 
 export interface ComponentTelemetry {
   scope: { component_id: string; service_name: string; environment: string; region: string | null; start: string; end: string }
-  grafana?: { status: string; dashboard_url?: string; data_source: string }
+  grafana?: { status: string; dashboard_url?: string; data_source: string; scope_status?: string; detail?: string }
   sources: {
-    otlp?: { status: string; traces: unknown[]; metrics: unknown[]; logs: unknown[]; errors?: string[] }
-    prometheus: { status: string; metrics: Array<{ name: string; status?: string; result?: unknown[]; value?: number; unit?: string }>; errors?: string[] }
-    tempo: { status: string; traces: unknown[]; errors?: string[] }
-    loki: { status: string; streams: unknown[]; errors?: string[] }
+    otlp?: { status: string; scope_status?: string; scope_provenance?: string; trust_summary?: { evidence_authority: Record<string, number>; credential_classification: Record<string, number> }; traces: unknown[]; metrics: unknown[]; logs: unknown[]; errors?: string[] }
+    prometheus: { status: string; connectivity_status?: string; query_status?: string; successful_queries?: number; total_queries?: number; scope_status?: string; metrics: Array<{ name: string; status?: string; result?: unknown[]; value?: number; unit?: string }>; errors?: string[] }
+    tempo: { status: string; connectivity_status?: string; scope_status?: string; traces: unknown[]; errors?: string[] }
+    loki: { status: string; connectivity_status?: string; scope_status?: string; streams: unknown[]; errors?: string[] }
   }
 }
 
