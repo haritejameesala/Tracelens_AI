@@ -9,6 +9,7 @@ export interface Project {
   organization_id: string
   name: string
   slug: string
+  membership_role?: string | null
 }
 
 export interface Incident {

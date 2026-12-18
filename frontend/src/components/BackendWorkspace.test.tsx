@@ -152,4 +152,46 @@ describe('authenticated TraceLens workflow', () => {
     fireEvent.click(screen.getByRole('button', { name: /Connection exhaustion.*Incident/ }))
     expect(screen.getByRole('heading', { level: 1, name: 'Incidents' })).toBeTruthy()
   })
+
+  it('searches accessible projects, displays scoped details, and saves authorized project edits', async () => {
+    const secondProject = { id: 'project-2', organization_id: 'org-1', name: 'Payments', slug: 'payments', membership_role: 'project_admin' }
+    let savedBody = { name: '', slug: '' }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/auth/me')) return response({ id: 'user-1', organization_id: 'org-1', email: 'admin@example.com', role: 'admin' })
+      if (url.pathname.endsWith('/organizations/me')) return response({ id: 'org-1', name: 'Commerce', slug: 'commerce' })
+      if (/\/projects\/[^/]+$/.test(url.pathname) && init?.method === 'PUT') {
+        savedBody = JSON.parse(String(init.body))
+        return response({ ...secondProject, ...savedBody })
+      }
+      if (url.pathname.endsWith('/projects')) return response([
+        { ...project, membership_role: 'organization_admin' }, secondProject,
+      ])
+      if (url.pathname.endsWith('/components') || url.pathname.endsWith('/incidents')
+        || url.pathname.endsWith('/evidence') || url.pathname.endsWith('/outcomes')
+        || url.pathname.endsWith('/alerts') || url.pathname.endsWith('/follow-ups')) return response([])
+      if (url.pathname.endsWith('/telemetry/services')) return response({ status: 'connected_empty', services: [] })
+      throw new Error(`Unexpected ${init?.method ?? 'GET'} ${url.pathname}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    sessionStorage.setItem('tracelens.session.v1', JSON.stringify({
+      token: 'session-token', organizationSlug: 'commerce', email: 'admin@example.com',
+    }))
+
+    render(<BackendWorkspace />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
+    fireEvent.change(screen.getByLabelText('Search projects'), { target: { value: 'pay' } })
+    fireEvent.click(screen.getByRole('button', { name: /Payments, payments, project_admin/ }))
+    expect(await screen.findByText('Project ID')).toBeTruthy()
+    expect(screen.getByText('project-2')).toBeTruthy()
+    expect(screen.getByText('Registered services')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Payments Platform' } })
+    fireEvent.change(screen.getByLabelText('Project slug'), { target: { value: 'payments-platform' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save project details' }))
+    expect(await screen.findByText('Project details updated.')).toBeTruthy()
+    expect(savedBody).toEqual({ name: 'Payments Platform', slug: 'payments-platform' })
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/v1/projects/project-2'),
+      expect.objectContaining({ method: 'PUT', headers: expect.any(Headers) }))
+  })
 })

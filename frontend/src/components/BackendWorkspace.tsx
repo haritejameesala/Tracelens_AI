@@ -1,10 +1,10 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Activity, AlertTriangle, Bell, Boxes, Brain, CheckCircle2, FileText, Gauge, Network, Radio, Settings, ShieldCheck, Siren, Users, Search, X, Clock3, Workflow, ScrollText } from 'lucide-react'
+import { Activity, AlertTriangle, Bell, Boxes, Brain, CheckCircle2, FileText, Gauge, Network, Radio, Settings, ShieldCheck, Siren, Users, Search, X, Clock3, Workflow, ScrollText, FolderKanban } from 'lucide-react'
 import { apiRequest, login, registerOrganization, type ComponentRecord, type ComponentTelemetry, type Incident, type Investigation, type Organization, type Project } from '@/lib/api'
 import { ArchitectureDependencyGraph, IncidentTrendChart, InvestigationTimeline, MemoryRecallFlow, StatusBadge, TelemetrySignalSamples } from '@/components/WorkspaceVisuals'
 
 type Session = { token: string; organizationSlug: string; email: string }
-type Page = 'Overview' | 'Incidents' | 'Alerts' | 'Follow-ups' | 'Services' | 'Architecture' | 'Evidence' | 'Telemetry' | 'Investigations' | 'Experience memory' | 'Post-mortems' | 'Reports' | 'Team & settings'
+type Page = 'Overview' | 'Projects' | 'Incidents' | 'Alerts' | 'Follow-ups' | 'Services' | 'Architecture' | 'Evidence' | 'Telemetry' | 'Investigations' | 'Experience memory' | 'Post-mortems' | 'Reports' | 'Team & settings'
 type Evidence = { id: string; component_id: string | null; incident_id: string | null; provider: string; source_ref: string; evidence_type: string; payload: Record<string, unknown>; observed_at: string; authority: string; source_kind: string; verified_at: string | null; environment: string | null; region: string | null }
 type Outcome = { id: string; incident_id: string; component_id: string; root_cause: string; remediation: string; outcome: string; lessons: string; memory_status: string; memory_error: string | null; confirmed_at: string }
 type AlertRecord = { id: string; incident_id: string | null; component_id: string; external_id: string; title: string; description: string; severity: string; status: string; occurrence_count: number; provider: string; last_seen_at: string }
@@ -17,7 +17,7 @@ type Verify = { verdict: string; explanation: { decision_reason: string; evaluat
 type DiscoveredServices = { status: string; services: Array<{component_id:string;service_name:string;environment:string;region:string|null;counts:{traces:number;metrics:number;logs:number}}> }
 const SESSION_KEY = 'tracelens.session.v1'
 const NAV: Array<{ name: Page; icon: typeof Activity }> = [
-  { name: 'Overview', icon: Gauge }, { name: 'Incidents', icon: Siren }, { name: 'Alerts', icon: Bell },
+  { name: 'Overview', icon: Gauge }, { name: 'Projects', icon: FolderKanban }, { name: 'Incidents', icon: Siren }, { name: 'Alerts', icon: Bell },
   { name: 'Follow-ups', icon: CheckCircle2 }, { name: 'Services', icon: Boxes }, { name: 'Architecture', icon: Network },
   { name: 'Evidence', icon: ShieldCheck }, { name: 'Telemetry', icon: Radio }, { name: 'Investigations', icon: Workflow },
   { name: 'Experience memory', icon: Brain }, { name: 'Post-mortems', icon: FileText },
@@ -38,6 +38,7 @@ export function BackendWorkspace() {
   const [outcomes, setOutcomes] = useState<Outcome[]>([])
   const [page, setPage] = useState<Page>('Overview')
   const [projectId, setProjectId] = useState('')
+  const [projectSearch, setProjectSearch] = useState('')
   const [componentId, setComponentId] = useState('')
   const [incidentId, setIncidentId] = useState('')
   const [busy, setBusy] = useState(false)
@@ -66,10 +67,14 @@ export function BackendWorkspace() {
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false)
 
   const activeProject = projects.find(x => x.id === projectId)
+  const filteredProjects = useMemo(() => {
+    const needle = projectSearch.trim().toLowerCase()
+    return projects.filter(project => !needle || `${project.name} ${project.slug}`.toLowerCase().includes(needle))
+  }, [projects, projectSearch])
   const projectComponents = useMemo(() => components.filter(x => x.project_id === projectId), [components, projectId])
   const activeComponent = components.find(x => x.id === componentId && x.project_id === projectId)
   const projectIncidents = useMemo(() => incidents.filter(x => x.project_id === projectId), [incidents, projectId])
-  const selectedIncident = incidents.find(x => x.id === incidentId)
+  const selectedIncident = projectIncidents.find(x => x.id === incidentId)
   const projectIncidentIds = new Set(incidents.filter(x => x.project_id === projectId).map(x => x.id))
   const projectEvidence = evidence.filter(x => x.component_id
     ? projectComponents.some(c => c.id === x.component_id)
@@ -96,6 +101,12 @@ export function BackendWorkspace() {
   }, [])
   useEffect(() => { if (session) void refresh(session.token) }, [session, refresh])
   useEffect(() => { if (!session) return; const timer = window.setInterval(() => void refresh(session.token, true), 30_000); return () => window.clearInterval(timer) }, [session, refresh])
+  useEffect(() => {
+    setComponentId(current => projectComponents.some(component => component.id === current)
+      ? current : projectComponents[0]?.id ?? '')
+    setIncidentId(current => projectIncidents.some(incident => incident.id === current)
+      ? current : projectIncidents[0]?.id ?? '')
+  }, [projectComponents, projectIncidents])
   useEffect(() => { document.documentElement.scrollTop = 0; document.body.scrollTop = 0 }, [page])
   useEffect(() => {
     if (!session || !projectId) { setAlerts([]); setFollowups([]); return }
@@ -171,6 +182,21 @@ export function BackendWorkspace() {
     try { const updated=await apiRequest<FollowUpRecord>(`/api/v1/follow-ups/${item.id}`,session.token,{method:'PATCH',body:JSON.stringify({status})}); setFollowups(items=>items.map(row=>row.id===updated.id?updated:row)) }
     catch(e) { setError(e instanceof Error?e.message:'Follow-up update failed') }
   }
+
+  async function updateActiveProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!session || !activeProject) return
+    const form = new FormData(event.currentTarget)
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const updated = await apiRequest<Project>(`/api/v1/projects/${activeProject.id}`, session.token, {
+        method: 'PUT', body: JSON.stringify({ name: form.get('name'), slug: form.get('slug') }),
+      })
+      setProjects(items => items.map(item => item.id === updated.id ? { ...item, ...updated } : item))
+      setNotice('Project details updated.')
+    } catch (e) { setError(e instanceof Error ? e.message : 'Project update failed') }
+    finally { setBusy(false) }
+  }
   async function loadArchitecture(component = activeComponent) {
     if (!session || !component) return
     setBusy(true); setError('')
@@ -211,7 +237,20 @@ export function BackendWorkspace() {
   {searchOpen&&<div className="tl-search-layer" onMouseDown={e=>{if(e.target===e.currentTarget)setSearchOpen(false)}}><section className="tl-search-popover" role="dialog" aria-label="Workspace search"><div className="tl-search-title"><b>Search workspace</b><button aria-label="Close search" onClick={()=>setSearchOpen(false)}><X size={15}/></button></div><input autoFocus value={globalSearch} onChange={e=>setGlobalSearch(e.target.value)} placeholder="Search incidents and services" aria-label="Search incidents and services"/><div className="tl-search-results">{searchIncidents.map(i=><button key={i.id} onClick={()=>{setIncidentId(i.id);setPage('Incidents');setSearchOpen(false)}}><Siren size={14}/><span><b>{i.title}</b><small>Incident · {i.status}</small></span></button>)}{searchServices.map(c=><button key={c.id} onClick={()=>{setComponentId(c.id);setPage('Services');setSearchOpen(false)}}><Boxes size={14}/><span><b>{c.name}</b><small>Service · {c.environment}</small></span></button>)}{searchTerm&&!searchIncidents.length&&!searchServices.length&&<div className="tl-search-empty">No matching incidents or services in this project.</div>}{!searchTerm&&<div className="tl-search-empty">Search persisted project incidents and services. Press Esc to close.</div>}</div></section></div>}
   {(busy||error||notice)&&<div className="tl-feedback">{busy&&<div className="tl-loading" role="status">Working…</div>}{notice&&<div className="tl-notice" role="status">{notice}</div>}{error&&<div className="tl-error" role="alert">{error}</div>}</div>}
   {activeProject&&page==='Experience memory'&&<MemoryRecallFlow query={query} status={memoryStatus} returnedCount={memories.length}/>}
-  {!activeProject&&<AppCard><h2>Create a project to begin</h2><form className="tl-inline-form" onSubmit={e=>void formPost(e,'/api/v1/projects',fd=>({name:fd.get('name'),slug:fd.get('slug')}),'Project created.')}><input name="name" required placeholder="Project name"/><input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="project-slug"/><button disabled={busy}>Create project</button></form></AppCard>}
+  {page==='Projects'&&<>
+    <div className="tl-section-intro"><div><h2>Project management</h2><p>Projects listed here are limited to the authenticated organization and the memberships returned by the API.</p></div></div>
+    <AppCard><label className="tl-label">Search accessible projects<input aria-label="Search projects" value={projectSearch} onChange={e=>setProjectSearch(e.target.value)} placeholder="Search by project name or slug"/></label>
+      <div className="tl-project-list">{filteredProjects.map(project=><button key={project.id} className={`tl-project-card ${project.id===projectId?'selected':''}`} aria-label={`${project.name}, ${project.slug}, ${project.membership_role??'accessible member'}`} aria-pressed={project.id===projectId} onClick={()=>setProjectId(project.id)}><span><b>{project.name}</b><small>{project.slug}</small></span><small>{project.membership_role??'Accessible member'}</small></button>)}</div>
+      {!filteredProjects.length&&<Empty text={projects.length?'No accessible projects match this search.':'No projects are available to this account.'}/>}
+    </AppCard>
+    {activeProject&&<AppCard><div className="tl-card-head"><div><h3>{activeProject.name}</h3><p className="tl-muted">Project details from the active, authorized project scope.</p></div></div>
+      <dl className="tl-project-details"><div><dt>Project ID</dt><dd>{activeProject.id}</dd></div><div><dt>Slug</dt><dd>{activeProject.slug}</dd></div><div><dt>Organization</dt><dd>{org?.name??'—'} · {org?.slug??'—'}</dd></div><div><dt>Your role</dt><dd>{activeProject.membership_role??profile?.role??'—'}</dd></div><div><dt>Registered services</dt><dd>{projectComponents.length}</dd></div><div><dt>Incidents</dt><dd>{projectIncidents.length}</dd></div></dl>
+      {(activeProject.membership_role==='organization_admin'||activeProject.membership_role==='project_admin'||profile?.role==='admin')&&<form className="tl-form-grid" key={activeProject.id} onSubmit={e=>void updateActiveProject(e)}><label>Project name<input name="name" defaultValue={activeProject.name} required minLength={1} maxLength={200}/></label><label>Project slug<input name="slug" defaultValue={activeProject.slug} required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxLength={100}/></label><button className="tl-primary" disabled={busy}>Save project details</button></form>}
+      <p className="tl-muted">Project deletion and archival are not offered: this release has no safe operational-history lifecycle policy, so existing incidents, evidence, outcomes and credentials are preserved.</p>
+    </AppCard>}
+    {profile?.role==='admin'&&<AppCard><h3>Create project</h3><form className="tl-inline-form" onSubmit={e=>void formPost<Project>(e,'/api/v1/projects',fd=>({name:fd.get('name'),slug:fd.get('slug')}),'Project created.',created=>{setProjectId(created.id);setPage('Projects')})}><input name="name" required minLength={1} maxLength={200} placeholder="Project name"/><input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxLength={100} placeholder="project-slug"/><button disabled={busy}>Create project</button></form></AppCard>}
+  </>}
+  {!activeProject&&page!=='Projects'&&<AppCard><h2>Create a project to begin</h2><form className="tl-inline-form" onSubmit={e=>void formPost<Project>(e,'/api/v1/projects',fd=>({name:fd.get('name'),slug:fd.get('slug')}),'Project created.',created=>setProjectId(created.id))}><input name="name" required minLength={1} maxLength={200} placeholder="Project name"/><input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxLength={100} placeholder="project-slug"/><button disabled={busy}>Create project</button></form></AppCard>}
   {activeProject&&page==='Overview'&&<>
     <div className="tl-welcome"><div><span className="eyebrow">YOUR PROJECT AT A GLANCE</span><h2>What needs attention?</h2><p>See open incidents, the services you have registered, and confirmed operational learning. Service registration is not a live health check.</p></div><button className="tl-primary" onClick={()=>setPage('Incidents')}>Review incidents <span>→</span></button></div>
     <div className="tl-stat-grid">
@@ -266,7 +305,10 @@ export function BackendWorkspace() {
   {activeProject&&page==='Experience memory'&&<><div className="tl-section-intro"><div><h2>Experience memory</h2><p>Confirmed outcomes are retained per organization. Historical memory is advisory; the Arbiter remains authoritative.</p></div></div><AppCard><form className="tl-inline-form" onSubmit={e=>{e.preventDefault();void recall()}}><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Recall similar incidents"/><button disabled={busy}>Recall from Hindsight</button></form><div className="tl-memory-status">Hindsight status: <b>{memoryStatus}</b>{memoryStatus==='not_configured'&&<span> · local confirmed outcomes remain available</span>}</div>{memories.map((m,i)=><article className="tl-memory" key={m.id||i}><Brain size={16}/><div><b>Recalled experience</b><p>{m.text}</p><small>{m.id}</small></div></article>)}{!memories.length&&<Empty text="Run recall to search Hindsight Cloud. Provider failures remain visible; local post-mortems are listed below."/>}</AppCard><AppCard><CardHead title="Locally confirmed incident outcomes"/>{outcomes.map(o=><div className="tl-outcome-row" key={o.id}><div><b>{incidents.find(i=>i.id===o.incident_id)?.title??'Incident outcome'}</b><small>{o.root_cause}</small><small>Memory: {o.memory_status}{o.memory_error?` · ${o.memory_error}`:''}</small></div>{o.memory_status!=='retained'&&<button className="tl-secondary" onClick={()=>void apiRequest<Outcome>(`/api/v1/outcomes/${o.id}/retain`,session.token,{method:'POST'}).then(()=>refresh(session.token,true)).catch(e=>setError(String(e)))}>Retry retention</button>}</div>)}{!outcomes.length&&<Empty text="Resolved incidents become confirmed local experiences here."/>}</AppCard></>}
   {activeProject&&page==='Post-mortems'&&<><div className="tl-section-intro"><div><h2>Post-mortems</h2><p>Resolution records capture engineer-confirmed root cause, action, outcome and lessons.</p></div></div>{outcomes.map(o=><AppCard key={o.id}><span className="eyebrow">CONFIRMED · {date(o.confirmed_at)}</span><h3>{incidents.find(i=>i.id===o.incident_id)?.title??'Resolved incident'}</h3><p><b>Root cause</b> · {o.root_cause}</p><p><b>Remediation</b> · {o.remediation}</p><p><b>Outcome</b> · {o.outcome}</p><p><b>Lessons</b> · {o.lessons||'—'}</p><span className="tl-memory-status">Hindsight: {o.memory_status}</span></AppCard>)}{!outcomes.length&&<AppCard><Empty text="No confirmed post-mortems. Resolve an incident from its incident workspace."/></AppCard>}</>}
   {activeProject&&page==='Reports'&&<><div className="tl-section-intro"><div><h2>Operational reports</h2><p>Project-level summaries are computed from persisted incidents, investigations and confirmed outcomes.</p></div><button className="tl-secondary" onClick={()=>void loadInvestigations()} disabled={busy}>Refresh report data</button></div><div className="tl-stat-grid"><Stat label="Incidents recorded" value={String(projectIncidents.length)} icon={<Siren/>}/><Stat label="Open incidents" value={String(openCount)} icon={<AlertTriangle/>}/><Stat label="Investigations loaded" value={String(investigations.length)} icon={<Workflow/>}/><Stat label="Confirmed outcomes" value={String(outcomes.length)} icon={<CheckCircle2/>}/></div><AppCard><CardHead title="Confirmed learning" action="View post-mortems" onClick={()=>setPage('Post-mortems')}/>{outcomes.slice(0,8).map(o=><div className="tl-outcome-row" key={o.id}><CheckCircle2 size={16}/><div><b>{incidents.find(i=>i.id===o.incident_id)?.title??'Incident outcome'}</b><small>{o.root_cause}</small></div><span className="tl-health">{o.memory_status}</span></div>)}{!outcomes.length&&<Empty text="No outcome records are available for this project."/>}</AppCard></>}
-  {activeProject&&page==='Team & settings'&&<><div className="tl-section-intro"><div><h2>Workspace settings</h2><p>Organization scoped session, current project, and data boundaries.</p></div></div><AppCard><h3>{org?.name}</h3><p>Organization slug <code>{org?.slug}</code> · session user <code>{profile?.email??session.email}</code> · role <b>{profile?.role??'loading'}</b></p><p>API access is scoped to the authenticated organization. Organization administrators can review and accept operational assumptions.</p><label className="tl-label">Project<select value={projectId} onChange={e=>setProjectId(e.target.value)}>{projects.map(p=><option key={p.id} value={p.id}>{p.name} · {p.slug}</option>)}</select></label><form className="tl-inline-form" onSubmit={e=>void formPost<Project>(e,'/api/v1/projects',fd=>({name:fd.get('name'),slug:fd.get('slug')}),'Project created.')}><input name="name" required placeholder="New project name"/><input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="new-project"/><button disabled={busy}>Create project</button></form><div className="tl-callout"><ShieldCheck size={16}/>Remediations are advisory and read-only. Operational changes require human approval.</div></AppCard></>}
+  {activeProject&&page==='Team & settings'&&<>
+    <div className="tl-section-intro"><div><h2>Workspace settings</h2><p>Organization scoped session, current project, and data boundaries.</p></div></div>
+    <AppCard><h3>{org?.name}</h3><p>Organization slug <code>{org?.slug}</code> · session user <code>{profile?.email??session.email}</code> · organization role <b>{profile?.role??'loading'}</b></p><p>Current project role: <b>{activeProject.membership_role??'member'}</b>. Project management, editing, and creation permissions are enforced by the API.</p><button className="tl-secondary" onClick={()=>setPage('Projects')}>Manage projects</button><div className="tl-callout"><ShieldCheck size={16}/>Remediations are advisory and read-only. Operational changes require human approval.</div></AppCard>
+  </>}
   <footer className="tl-footer"><span><i/> {telemetry?.sources.prometheus.status==='synthetic'?'Synthetic telemetry fixture':'Telemetry integration status shown per query'}</span><span>TraceLens 2.0 · Architecture-aware incident response</span></footer>
   </main></div>
 }

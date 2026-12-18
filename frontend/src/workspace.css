@@ -184,6 +184,7 @@ body:has(.tl-shell) {
 .tl-form-grid input,
 .tl-form-grid textarea,
 .tl-inline-form input,
+.tl-label input,
 .tl-label select,
 .tl-form-grid select {
   min-height: 42px;
@@ -193,6 +194,76 @@ body:has(.tl-shell) {
   background: #fcfdfb;
   color: var(--tl-text);
   font: 12px var(--tl-font);
+}
+
+.tl-project-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.tl-project-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 13px;
+  border: 1px solid var(--tl-border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--tl-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tl-project-card.selected {
+  border-color: var(--tl-accent);
+  background: #f2f7ee;
+}
+
+.tl-project-card span {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.tl-project-card b,
+.tl-project-card small {
+  overflow-wrap: anywhere;
+}
+
+.tl-project-card small {
+  color: #667064;
+  font-size: 11px;
+}
+
+.tl-project-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.tl-project-details div {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--tl-border);
+  border-radius: 9px;
+  background: #fbfcfa;
+}
+
+.tl-project-details dt {
+  color: #667064;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.tl-project-details dd {
+  margin: 5px 0 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
 }
 
 .tl-form-grid textarea {

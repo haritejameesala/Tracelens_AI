@@ -224,6 +224,7 @@ def test_alert_correlation_followups_project_invites_and_investigation_queue(pos
     assert duplicate.json()["occurrence_count"] == 2
     assert len(client.get(f"/api/v1/alerts?project_id={project['id']}", headers=headers).json()) == 2
 
+
     alertmanager_payload = {"status": "firing", "groupLabels": {"alertname": "PoolPressure"},
         "alerts": [{"status": "firing", "fingerprint": "am-pool-pressure",
             "labels": {"service": "orders-api", "severity": "page", "alertname": "PoolPressure"},
@@ -269,3 +270,94 @@ def test_alert_correlation_followups_project_invites_and_investigation_queue(pos
     assert job.json()["status"] == "queued"
     assert client.get(f"/api/v1/investigation-jobs/{job.json()['id']}",
                       headers=engineer_headers).json()["status"] == "queued"
+
+
+def test_project_update_is_authorized_and_organization_scoped(postgres_api) -> None:
+    client, _ = postgres_api
+    org_slug = f"project-admin-{uuid4().hex[:10]}"
+    password = "a-long-test-password-project"
+    assert client.post("/api/v1/auth/register", json={
+        "organization_name": "Project Admin Test", "organization_slug": org_slug,
+        "email": "owner@example.com", "password": password,
+    }).status_code == 201
+    owner_token = client.post("/api/v1/auth/login", json={
+        "organization_slug": org_slug, "email": "owner@example.com", "password": password,
+    }).json()["access_token"]
+    owner = {"Authorization": f"Bearer {owner_token}"}
+    project = client.post("/api/v1/projects", headers=owner,
+                          json={"name": "Orders", "slug": "orders"}).json()
+    second = client.post("/api/v1/projects", headers=owner,
+                         json={"name": "Payments", "slug": "payments"}).json()
+
+    listed = client.get("/api/v1/projects", headers=owner)
+    assert listed.status_code == 200
+    assert {p["id"]: p["membership_role"] for p in listed.json()} == {
+        project["id"]: "organization_admin", second["id"]: "organization_admin",
+    }
+    updated = client.put(f"/api/v1/projects/{project['id']}", headers=owner, json={
+        "name": "  Orders Platform  ", "slug": "orders-platform",
+    })
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["name"] == "Orders Platform"
+    assert updated.json()["slug"] == "orders-platform"
+
+    assert client.put(f"/api/v1/projects/{second['id']}", headers=owner, json={
+        "name": "Duplicate", "slug": "orders-platform",
+    }).status_code == 409
+    assert client.put(f"/api/v1/projects/{second['id']}", headers=owner, json={
+        "name": "   ", "slug": "valid-slug",
+    }).status_code == 422
+
+    admin_invitation = client.post(f"/api/v1/projects/{second['id']}/invitations", headers=owner, json={
+        "project_id": second["id"], "email": "project-admin@example.com", "role": "project_admin",
+    }).json()
+    assert client.post("/api/v1/invitations/accept", json={
+        "invitation_token": admin_invitation["invitation_token"],
+        "password": "a-long-project-admin-password",
+    }).status_code == 204
+    project_admin_token = client.post("/api/v1/auth/login", json={
+        "organization_slug": org_slug, "email": "project-admin@example.com",
+        "password": "a-long-project-admin-password",
+    }).json()["access_token"]
+    project_admin_result = client.put(f"/api/v1/projects/{second['id']}",
+        headers={"Authorization": f"Bearer {project_admin_token}"}, json={
+            "name": "Payments Administered", "slug": "payments-administered",
+        })
+    assert project_admin_result.status_code == 200
+    assert project_admin_result.json()["membership_role"] == "project_admin"
+
+    invitation = client.post(f"/api/v1/projects/{project['id']}/invitations", headers=owner, json={
+        "project_id": project["id"], "email": "viewer@example.com", "role": "viewer",
+    }).json()
+    assert client.post("/api/v1/invitations/accept", json={
+        "invitation_token": invitation["invitation_token"],
+        "password": "a-long-viewer-password",
+    }).status_code == 204
+    viewer_token = client.post("/api/v1/auth/login", json={
+        "organization_slug": org_slug, "email": "viewer@example.com",
+        "password": "a-long-viewer-password",
+    }).json()["access_token"]
+    viewer = {"Authorization": f"Bearer {viewer_token}"}
+    visible = client.get("/api/v1/projects", headers=viewer)
+    assert visible.status_code == 200
+    assert visible.json()[0]["membership_role"] == "viewer"
+    assert client.put(f"/api/v1/projects/{project['id']}", headers=viewer, json={
+        "name": "Unauthorized", "slug": "unauthorized",
+    }).status_code == 403
+    assert client.put(f"/api/v1/projects/{second['id']}", headers=viewer, json={
+        "name": "Cross project", "slug": "cross-project",
+    }).status_code == 404
+
+    other_slug = f"other-{uuid4().hex[:10]}"
+    assert client.post("/api/v1/auth/register", json={
+        "organization_name": "Other organization", "organization_slug": other_slug,
+        "email": "other@example.com", "password": "a-long-other-password",
+    }).status_code == 201
+    other_token = client.post("/api/v1/auth/login", json={
+        "organization_slug": other_slug, "email": "other@example.com",
+        "password": "a-long-other-password",
+    }).json()["access_token"]
+    assert client.put(f"/api/v1/projects/{project['id']}",
+                      headers={"Authorization": f"Bearer {other_token}"}, json={
+                          "name": "Cross tenant", "slug": "cross-tenant",
+                      }).status_code == 404

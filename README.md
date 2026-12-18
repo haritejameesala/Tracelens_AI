@@ -27,6 +27,8 @@ For an independent sample application that integrates with the existing product 
 5. Start API: `python -m uvicorn backend.main:app --reload` (health: `/api/v1/health`, readiness: `/api/v1/ready`, OpenAPI: `/docs`).
 6. In `frontend/`, copy `.env.example` to `.env`, then run `npm install` and `npm run dev`. Set `VITE_API_BASE_URL` to the FastAPI origin when it is not `http://localhost:8000`.
 
+The authenticated **Projects** workspace lists only projects visible to the current organization and user, supports searching/switching, and shows project ID, slug, role, registered-service count and incident count. Organization/project administrators can update a project's name and slug through `PUT /api/v1/projects/{project_id}`; project creation remains organization-admin-only. Project deletion/archive is intentionally unavailable until a lifecycle policy can preserve and govern the associated incidents, evidence, outcomes and credentials.
+
 ## Incident investigation
 
 The authenticated API supports `POST /api/v1/incidents/{incident_id}/investigations` with a component, environment, region, and optional search query. The graph validates tenant/project scope, reconstructs current architecture, collects scoped incident evidence and architecture provenance, retrieves component-scoped historical remediations using PostgreSQL full-text search, optionally recalls Hindsight Cloud memories, and writes a persisted report and ordered investigation timeline. Each historical candidate is independently submitted to the deterministic Arbiter; model output cannot override its verdict. Reports can be listed at `/api/v1/incidents/{incident_id}/investigations` or fetched through `/api/v1/investigations/{id}`.
