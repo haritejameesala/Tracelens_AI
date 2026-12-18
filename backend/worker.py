@@ -24,6 +24,7 @@ logger = logging.getLogger("tracelens.worker")
 MAX_ATTEMPTS = 3
 STALE_AFTER = timedelta(minutes=10)
 POLL_SECONDS = 2
+HEARTBEAT_SECONDS = 60
 _stopping = False
 
 
@@ -42,6 +43,10 @@ def _recover_stale_jobs(db: Session, now: datetime) -> None:
         job.updated_at = now
     if stale:
         db.commit()
+        logger.warning(
+            "Recovered stale investigation jobs",
+            extra={"recovered_jobs": len(stale)},
+        )
 
 
 def _claim_one(db: Session) -> UUID | None:
@@ -59,14 +64,24 @@ def _claim_one(db: Session) -> UUID | None:
     job.error = None
     job.updated_at = now
     job_id = job.id
+    attempt = job.attempts
     db.commit()
+    logger.info(
+        "Claimed investigation job",
+        extra={"job_id": str(job_id), "attempt": attempt},
+    )
     return job_id
 
 
 def process_job(job_id: UUID, *, session_factory=SessionLocal) -> None:
+    started = time.monotonic()
     with session_factory() as db:
         job = db.scalar(select(InvestigationJob).where(InvestigationJob.id == job_id).with_for_update())
         if job is None or job.status != "running":
+            logger.warning(
+                "Skipped investigation job that is missing or no longer running",
+                extra={"job_id": str(job_id)},
+            )
             return
         actor = db.get(User, job.actor_user_id) if job.actor_user_id else None
         if actor is None:
@@ -74,6 +89,10 @@ def process_job(job_id: UUID, *, session_factory=SessionLocal) -> None:
             job.error = "Investigation requester is no longer available"
             job.updated_at = datetime.now(timezone.utc)
             db.commit()
+            logger.error(
+                "Investigation job permanently failed: requester unavailable",
+                extra={"job_id": str(job_id), "attempt": job.attempts},
+            )
             return
         request: dict[str, Any] = job.request
         try:
@@ -95,34 +114,83 @@ def process_job(job_id: UUID, *, session_factory=SessionLocal) -> None:
             job.error = None
             job.updated_at = datetime.now(timezone.utc)
             db.commit()
+            logger.info(
+                "Investigation job completed",
+                extra={
+                    "job_id": str(job_id),
+                    "investigation_id": str(run.id),
+                    "attempt": job.attempts,
+                    "duration_ms": round((time.monotonic() - started) * 1000),
+                },
+            )
         except Exception as exc:
             db.rollback()
             job = db.scalar(select(InvestigationJob).where(InvestigationJob.id == job_id).with_for_update())
             if job is None:
+                logger.exception(
+                    "Investigation job disappeared after processing error",
+                    extra={"job_id": str(job_id)},
+                )
                 return
             # Do not expose provider response bodies, prompts, or secrets in the API.
             job.error = f"Investigation failed ({type(exc).__name__})"
             job.status = "queued" if job.attempts < MAX_ATTEMPTS else "failed"
             job.updated_at = datetime.now(timezone.utc)
-            logger.exception("Investigation job failed", extra={
-                "job_id": str(job.id), "organization_id": str(job.organization_id),
-                "attempt": job.attempts,
-            })
+            logger.exception(
+                "Investigation job failed",
+                extra={
+                    "job_id": str(job.id),
+                    "organization_id": str(job.organization_id),
+                    "attempt": job.attempts,
+                    "will_retry": job.status == "queued",
+                    "duration_ms": round((time.monotonic() - started) * 1000),
+                },
+            )
             db.commit()
 
 
 def run_worker(*, session_factory=SessionLocal, poll_seconds: float = POLL_SECONDS) -> None:
+    """Poll the durable queue and process jobs until SIGTERM/SIGINT."""
+    started = time.monotonic()
+    last_heartbeat = started
+    logger.info(
+        "TraceLens investigation worker starting",
+        extra={"poll_seconds": poll_seconds, "max_attempts": MAX_ATTEMPTS},
+    )
+    try:
+        # Fail fast on bad DB configuration/connectivity instead of silently
+        # retrying forever without telling the operator the worker is alive.
+        with session_factory() as db:
+            db.execute(select(1))
+        logger.info("Worker database connectivity verified")
+    except Exception:
+        logger.exception("Worker startup database connectivity check failed")
+        raise
+
+    logger.info("Worker entered PostgreSQL investigation queue polling loop")
     while not _stopping:
         try:
             with session_factory() as db:
                 job_id = _claim_one(db)
             if job_id is None:
+                now = time.monotonic()
+                if now - last_heartbeat >= HEARTBEAT_SECONDS:
+                    logger.info(
+                        "Worker heartbeat: polling; no queued jobs",
+                        extra={"uptime_seconds": round(now - started)},
+                    )
+                    last_heartbeat = now
                 time.sleep(poll_seconds)
             else:
                 process_job(job_id, session_factory=session_factory)
+                last_heartbeat = time.monotonic()
         except Exception:
             logger.exception("Investigation queue poll failed")
             time.sleep(max(poll_seconds, 1))
+    logger.info(
+        "TraceLens investigation worker stopped",
+        extra={"uptime_seconds": round(time.monotonic() - started)},
+    )
 
 
 def _stop(_signum: int, _frame: object) -> None:
@@ -131,7 +199,10 @@ def _stop(_signum: int, _frame: object) -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     run_worker()
