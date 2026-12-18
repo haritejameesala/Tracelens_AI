@@ -54,7 +54,7 @@ describe('authenticated TraceLens workflow', () => {
   })
 
   it('loads tenant data, navigates pages, and renders deterministic investigation results from the API', async () => {
-    const report = { summary: 'The current service architecture contradicts the historical direct connection assumption.', ai_status: 'evidence_only', memory_status: 'local_only', memory: [{ id: 'memory-1', incident_id: 'historic-incident', source: 'postgresql_fallback', text: 'Historical remediation: bounded direct PostgreSQL pool.', provenance: { outcome_id: 'outcome-1', incident_id: 'historic-incident' } }], hypotheses: [{ title: 'Connection mode changed', rationale: 'PgBouncer is now in the request path.', evidence_ids: ['evidence-1'] }], recommended_checks: ['Inspect pooler transaction settings.'], remediations: [], verification: [{ verification_id: 'verify-1', remediation_id: 'remediation-1', verdict: 'CONTRADICTED', explanation: { decision_reason: 'fresh_authoritative_violation', evaluated_preconditions: [{ key: 'direct PostgreSQL connectivity', state: 'violated', reason: 'current architecture uses PgBouncer', evidence_refs: ['evidence-1'], architecture_event_refs: ['event-1'] }] } }], timeline: [], provenance: { evidence_ids: ['evidence-1'], architecture_event_ids: ['event-1'], component_id: service.id, environment: 'production', region: 'us-east-1' } }
+    const report = { summary: 'The current service architecture contradicts the historical direct connection assumption.', ai_status: 'evidence_only', memory_status: 'local_only', memory: [{ id: 'memory-1', incident_id: 'historic-incident', source: 'postgresql_fallback', text: 'Historical remediation: bounded direct PostgreSQL pool.', provenance: { outcome_id: 'outcome-1', incident_id: 'historic-incident' } }], hypotheses: [{ title: 'Connection mode changed', rationale: 'PgBouncer is now in the request path.', evidence_ids: ['evidence-1'] }], recommended_checks: ['Inspect pooler transaction settings.'], remediations: [], verification: [{ verification_id: 'verify-1', remediation_id: 'remediation-1', verdict: 'CONTRADICTED', explanation: { decision_reason: 'fresh_authoritative_violation', evaluated_preconditions: [{ key: 'direct PostgreSQL connectivity', state: 'violated', reason: 'current architecture uses PgBouncer', evidence_refs: ['evidence-1'], architecture_event_refs: ['event-1'] }] } }], timeline: [], arbitration: { outcome: 'abstain_human_triage', human_triage_required: true }, blind_challenger: { status: 'unavailable', alternative_hypothesis: null }, falsification_challenger: { status: 'unavailable' }, provenance: { evidence_ids: ['evidence-1'], architecture_event_ids: ['event-1'], component_id: service.id, environment: 'production', region: 'us-east-1' } }
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input))
       if (url.pathname.endsWith('/auth/login')) return response({ access_token: 'session-token' })
@@ -64,6 +64,33 @@ describe('authenticated TraceLens workflow', () => {
       if (url.pathname.endsWith('/components')) return response([service])
       if (url.pathname.endsWith('/incidents')) return response([incident])
       if (url.pathname.endsWith('/evidence') || url.pathname.endsWith('/outcomes') || url.pathname.endsWith('/alerts') || url.pathname.endsWith('/follow-ups')) return response([])
+      if (url.pathname.endsWith('/telemetry/services')) return response({ project_id: project.id,
+        status: 'connected_with_data', services: [{ component_id: service.id, project_id: project.id,
+          service_name: service.external_id, environment: service.environment, region: service.region,
+          counts: { traces: 1, metrics: 0, logs: 0 } }] })
+      if (url.pathname.includes('/telemetry/components/')) return response({
+        scope: { component_id: service.id, service_name: service.external_id, environment: service.environment,
+          region: service.region, start: '2026-12-16T11:00:00Z', end: '2026-12-16T12:00:00Z' },
+        grafana: { status: 'insufficiently_scoped', scope_status: 'unverified', data_source: 'visualization_only' },
+        sources: {
+          otlp: { status: 'connected_with_data', scope_status: 'verified',
+            scope_provenance: 'authenticated_project_credential',
+            trust_summary: { evidence_authority: { authoritative: 1, unverified: 1, synthetic: 1 },
+              credential_classification: { production: 1, pending_review: 1, synthetic_lab: 1 } },
+            traces: [
+              { traceID: 'trusted-otlp-trace', credential_classification: 'production', evidence_authority: 'authoritative' },
+              { traceID: 'pending-otlp-trace', credential_classification: 'pending_review', evidence_authority: 'unverified' },
+              { traceID: 'synthetic-otlp-trace', credential_classification: 'synthetic_lab', evidence_authority: 'synthetic' },
+            ],
+            metrics: [], logs: [] },
+          prometheus: { status: 'insufficiently_scoped', connectivity_status: 'connected',
+            scope_status: 'unverified', metrics: [], errors: ['samples withheld'] },
+          tempo: { status: 'insufficiently_scoped', connectivity_status: 'connected',
+            scope_status: 'unverified', traces: [{ traceID: 'must-not-render' }], errors: ['samples withheld'] },
+          loki: { status: 'insufficiently_scoped', connectivity_status: 'connected',
+            scope_status: 'unverified', streams: [{ line: 'must-not-render' }], errors: ['samples withheld'] },
+        },
+      })
       if (url.pathname.endsWith('/investigation-jobs')) return init?.method === 'POST'
         ? response({ id: 'job-1', status: 'queued' }, 202)
         : response({ status: 'completed', investigation_id: 'run-1' })
@@ -89,6 +116,9 @@ describe('authenticated TraceLens workflow', () => {
     expect(screen.getByText(/Historical remediation: bounded direct PostgreSQL pool/)).toBeTruthy()
     expect(screen.getByText(/historical, not Arbiter-verified/)).toBeTruthy()
     expect(screen.getByText(/Retrieval provenance/)).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /Deterministic investigation arbitration/ })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /Independent Blind Challenger/ })).toBeTruthy()
+    expect(screen.getByText(/abstain human triage/)).toBeTruthy()
     expect(screen.getAllByText(/event-1/).length).toBeGreaterThan(0)
     const call = fetchMock.mock.calls.find(([input]) => String(input).includes('/investigation-jobs'))
     expect(call?.[1]?.method).toBe('POST')
@@ -105,6 +135,17 @@ describe('authenticated TraceLens workflow', () => {
       fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${page}`) }))
       expect(screen.getByRole('heading', { level: 1, name: page })).toBeTruthy()
     }
+    fireEvent.click(screen.getByRole('button', { name: 'Telemetry' }))
+    await screen.findByText(/Discovered svc:orders-api/)
+    fireEvent.click(screen.getByRole('button', { name: 'Query telemetry sources' }))
+    expect((await screen.findAllByText('Insufficient project scope')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Provider connectivity:/).length).toBeGreaterThan(0)
+    expect(screen.getByText(/samples are withheld because this deployment has no authenticated project-provenance boundary/)).toBeTruthy()
+    expect(screen.queryByText('must-not-render')).toBeNull()
+    expect(screen.getByText(/Scope verified: authenticated project credential/)).toBeTruthy()
+    expect(screen.getByText(/Credential classification: 1 production, 1 pending_review, 1 synthetic_lab/)).toBeTruthy()
+    expect(screen.getByText(/Credential class: pending_review · Evidence authority: unverified/)).toBeTruthy()
+    expect(screen.getByText(/Credential class: synthetic_lab · Evidence authority: synthetic/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Search workspace' }))
     const search = screen.getByRole('textbox', { name: 'Search incidents and services' })
     fireEvent.change(search, { target: { value: 'Connection exhaustion' } })

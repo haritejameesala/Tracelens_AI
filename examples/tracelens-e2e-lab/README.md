@@ -31,7 +31,7 @@ Optional browser tests are under `tests/frontend/` and use the existing frontend
 
 ## Project-scoped OTLP receipt demo
 
-Run this only against a local development TraceLens API. Setup creates a new synthetic organization/project and two independent project-scoped ingestion credentials; it does not modify an existing organization. Set `TRACE_LENS_API_URL` to the local API address (for example, `http://127.0.0.1:8001`), then run:
+Run this only against a local development TraceLens API. Setup creates a new synthetic organization/project and two independent project-scoped ingestion credentials; it does not modify an existing organization. The setup script rejects non-local API hosts and requires `TRACE_LENS_DEMO_PASSWORD`, `TRACE_LENS_DATABASE_URL` (an isolated local PostgreSQL URL), and `GRAFANA_ADMIN_PASSWORD` to be provided by the environment. Use development-only values and a protected shell or ignored local environment file; never put them in source control. Set `TRACE_LENS_API_URL` to the local API address (for example, `http://127.0.0.1:8001`), then run:
 
 ```bash
 TRACE_LENS_API_URL=http://127.0.0.1:8001 .venv/bin/python examples/tracelens-e2e-lab/scripts/observability_setup.py

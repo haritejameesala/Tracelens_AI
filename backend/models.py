@@ -104,16 +104,44 @@ class AlertIngestKey(Base):
 
 class OTLPIngestCredential(Base):
     __tablename__ = "otlp_ingest_credentials"
-    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_otlp_credential_project_name"),
+    __table_args__ = (CheckConstraint("trust_classification IN ('pending_review','production','synthetic_lab')",
+                                      name="ck_otlp_credential_trust_classification"),
+                      UniqueConstraint("project_id", "name", name="uq_otlp_credential_project_name"),
                       Index("ix_otlp_ingest_credentials_project_id", "project_id"))
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    trust_classification: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="synthetic_lab", server_default="synthetic_lab",
+    )
+    trust_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    trust_reviewed_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    trust_review_note: Mapped[str | None] = mapped_column(String(500))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OTLPIngestCredentialTrustEvent(Base):
+    __tablename__ = "otlp_ingest_credential_trust_events"
+    __table_args__ = (
+        CheckConstraint(
+            "decision IN ('created_production','created_synthetic_lab','approved_production')",
+            name="ck_otlp_credential_trust_event_decision",
+        ),
+        Index("ix_otlp_credential_trust_events_credential_created",
+              "credential_id", "created_at"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    credential_id: Mapped[UUID] = mapped_column(
+        ForeignKey("otlp_ingest_credentials.id", ondelete="CASCADE"), nullable=False,
+    )
+    reviewer_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    decision: Mapped[str] = mapped_column(String(40), nullable=False)
+    note: Mapped[str] = mapped_column(String(500), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

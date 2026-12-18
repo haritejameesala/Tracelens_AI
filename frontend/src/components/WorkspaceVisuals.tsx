@@ -181,6 +181,13 @@ function textField(record: Record<string, unknown>, keys: string[]) {
   return ''
 }
 
+function telemetryTrustLabel(record: Record<string, unknown>) {
+  const classification = textField(record, ['credential_classification'])
+  const authority = textField(record, ['evidence_authority'])
+  if (!classification && !authority) return ''
+  return `Credential class: ${classification || 'unknown'} · Evidence authority: ${authority || 'unknown'}`
+}
+
 export function TelemetrySignalSamples({
   traces,
   logs,
@@ -207,6 +214,7 @@ export function TelemetrySignalSamples({
           id: `${index}-${entryIndex}`,
           at: typeof tuple[0] === 'string' || typeof tuple[0] === 'number' ? String(tuple[0]) : '',
           message: typeof tuple[1] === 'string' ? tuple[1] : JSON.stringify(tuple[1] ?? ''),
+          trust: telemetryTrustLabel(record),
         }
       })
     }
@@ -217,6 +225,7 @@ export function TelemetrySignalSamples({
         || textField(data, ['body'])
         || textField(body, ['stringValue', 'asString'])
         || (Object.keys(data).length ? JSON.stringify(data) : ''),
+      trust: telemetryTrustLabel(record),
     }].filter(entry => entry.message)
   }).slice(0, 8)
 
@@ -230,6 +239,7 @@ export function TelemetrySignalSamples({
             <div><b>{textField(trace, ['rootTraceName', 'name', 'operationName']) || `Trace sample ${index + 1}`}</b>
               <small>{textField(trace, ['traceID', 'trace_id', 'id']) || 'Trace identifier not supplied'}</small>
               <small>{textField(trace, ['duration_ms', 'durationMs']) ? `Duration ${textField(trace, ['duration_ms', 'durationMs'])} ms · ` : ''}{textField(trace, ['status', 'statusCode']) || 'Status not supplied'}</small>
+              {telemetryTrustLabel(trace) && <small>{telemetryTrustLabel(trace)}</small>}
             </div>
           </div>
         )) : <p className="tl-visual-empty">No trace samples were returned.</p>}
@@ -240,6 +250,7 @@ export function TelemetrySignalSamples({
           <div className="tl-log-row" key={entry.id}>
             {entry.at && <time>{entry.at}</time>}
             <code>{entry.message}</code>
+            {entry.trust && <small>{entry.trust}</small>}
           </div>
         )) : <p className="tl-visual-empty">No log samples were returned.</p>}
       </section>
@@ -296,8 +307,11 @@ export function StatusBadge({ value }: { value: string }) {
     'connected-empty': 'Connected, no matching samples',
     unreachable: 'Unreachable',
     'query-failed': 'Query failed',
+    'insufficiently-scoped': 'Insufficient project scope',
+    'partially-available': 'Partially available',
+    partial: 'Partial provider query success',
+    complete: 'All provider queries succeeded',
     synthetic: 'Synthetic sample',
-    partial: 'Partially available',
     unavailable: 'Unavailable',
     'not-configured': 'Not configured',
     'link-available': 'Link available',
