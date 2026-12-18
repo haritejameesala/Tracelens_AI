@@ -151,7 +151,6 @@ def process_job(job_id: UUID, *, session_factory=SessionLocal) -> None:
 
 def run_worker(*, session_factory=SessionLocal, poll_seconds: float = POLL_SECONDS) -> None:
     """Poll the durable queue and process jobs until SIGTERM/SIGINT."""
-    global _stopping
     started = time.monotonic()
     last_heartbeat = started
     logger.info(
