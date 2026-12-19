@@ -11,7 +11,7 @@ const analytics = {
   classification: 'production', authority: 'authoritative', completeness: 'complete',
   freshness: '2026-12-19T11:59:00Z',
   summary: { services: 1, traces: 2, metric_points: 1, logs: 1, error_rate: 0.5,
-    span_p95_ms: 12, span_p99_ms: 12, active_incidents: 1, resolved_incidents: 0 },
+    span_p50_ms: 8, span_p95_ms: 12, span_p99_ms: 12, active_incidents: 1, resolved_incidents: 0 },
   series: [{ at: '2026-12-19T11:59:00Z', trace_spans: 2, trace_errors: 1, error_rate: 0.5,
     span_p50_ms: 8, span_p95_ms: 12, span_p99_ms: 12, logs: 1, incidents: 1, metrics: {} }],
   services: [{ component_id: component.id, name: component.name, service_name: component.external_id,

@@ -9,6 +9,8 @@ const report = {
   status: 'completed', created_at: '2026-12-19T11:20:00Z',
   report: { summary: 'Pool capacity exceeded', ai_status: 'complete', memory_status: 'recalled',
     hypotheses: [{ title: 'Pool configuration', rationale: 'Current evidence supports review.' }],
+    memory: [{ id: 'memory-1', source: 'hindsight', incident_id: 'historic-i', project_id: 'p-1',
+      text: 'Historical remediation: tune pool size.', provenance: { retrieval_id: 'recall-7' } }],
     verification: [{ verdict: 'REQUIRES_REVALIDATION', verification_id: 'v-1' }] },
 }
 function response(body: unknown) {
@@ -36,6 +38,9 @@ describe('incident evidence workspace', () => {
     expect(screen.getByText(/Source reference: ticket:\/\/42/)).toBeTruthy()
     expect(screen.getAllByText(/authoritative/).length).toBeGreaterThan(0)
     expect(screen.getByText('Pool capacity exceeded')).toBeTruthy()
+    expect(screen.getByText(/Historical context · advisory/)).toBeTruthy()
+    expect(screen.getByText(/Historical remediation: tune pool size/)).toBeTruthy()
+    expect(screen.getByText(/original incident historic-i/)).toBeTruthy()
     expect(screen.getByText('REQUIRES_REVALIDATION')).toBeTruthy()
     await waitFor(() => expect(screen.getByText(/Incident severity and resolution time are not fields/)).toBeTruthy())
   })

@@ -602,6 +602,7 @@ def test_project_analytics_uses_scoped_authoritative_otlp_and_keeps_synthetic_se
     assert body["summary"]["metric_points"] == 1
     assert body["summary"]["logs"] == 1
     assert body["summary"]["error_rate"] == 1.0
+    assert round(body["summary"]["span_p50_ms"], 1) == 25.0
     assert round(body["summary"]["span_p95_ms"], 1) == 25.0
     assert body["logs_by_severity"] == {"error": 1}
     assert body["classification"] == "production" and body["authority"] == "authoritative"

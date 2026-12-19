@@ -17,7 +17,7 @@ type Analytics = { scope: { start: string; end: string; interval_seconds: number
   classification: Classification; authority: string; completeness: string; freshness: string|null;
   bounded_reasons?: string[]; derived_metrics_sampled?: boolean;
   summary: { services: number; traces: number; metric_points: number; logs: number;
-    error_rate: number|null; span_p95_ms: number|null; span_p99_ms: number|null;
+    error_rate: number|null; span_p50_ms: number|null; span_p95_ms: number|null; span_p99_ms: number|null;
     active_incidents: number; resolved_incidents: number; derived_metrics_sampled?: boolean };
   series: Point[]; services: ServiceAnalytics[];
   incidents: Array<{id:string;title:string;status:string;occurred_at:string;description:string}>;
@@ -113,15 +113,16 @@ export function SreAnalyticsDashboard({project,token,components,onOpenService,on
       {data.completeness==='bounded'&&<p className="tl-analytics-warning" role="status">Result is bounded: {(data.bounded_reasons??[]).join('; ')||'one or more result limits applied'}. Exact aggregate signal counts remain database-counted where applicable; derived percentiles and chart samples may be incomplete.</p>}
       <div className="tl-analytics-stats">
         <StatCard label="Services in scope" value={String(data.summary.services)} detail={`${health.healthy} with data and no active alert · ${health.unknown} unknown`} icon={Boxes}/>
+        <StatCard label="Request throughput" value="Unavailable" detail="No authoritative request counter is defined for all service instrumentation." icon={Activity}/>
         <StatCard label="Persisted trace spans" value={String(data.summary.traces)} detail={`Error ratio ${numberLabel(data.summary.error_rate===null?null:data.summary.error_rate*100,'%')} · ${data.classification}`} icon={Activity}/>
-        <StatCard label="Observed span P95" value={numberLabel(data.summary.span_p95_ms,' ms')} detail="Calculated from sampled span start/end timestamps" icon={Clock3}/>
+        <StatCard label="Span P50 / P95 / P99" value={`${numberLabel(data.summary.span_p50_ms,' ms')} / ${numberLabel(data.summary.span_p95_ms,' ms')} / ${numberLabel(data.summary.span_p99_ms,' ms')}`} detail="Observed span durations; unavailable when timestamps are missing." icon={Clock3}/>
         <StatCard label="Active / resolved incidents" value={`${data.summary.active_incidents} / ${data.summary.resolved_incidents}`} detail="Incident occurrence time in selected range" icon={AlertTriangle}/>
         <StatCard label="Metric points / log records" value={`${data.summary.metric_points} / ${data.summary.logs}`} detail="No values are synthesized when a signal is absent" icon={ShieldCheck}/>
       </div>
       <div className="tl-analytics-grid">
         <section className="tl-card"><h3>Trace span records over time</h3><p className="tl-muted">Span volume, not inferred request throughput.</p><LineChart title="Persisted trace spans" points={data.series} readValue={point=>point.trace_spans} unit="spans"/></section>
         <section className="tl-card"><h3>Trace error ratio over time</h3><p className="tl-muted">Only explicit OTLP error status codes count as errors.</p><LineChart title="Trace error ratio" points={data.series} readValue={point=>point.error_rate===null?null:point.error_rate*100} unit="%"/></section>
-        <section className="tl-card"><h3>Span latency percentiles</h3><p className="tl-muted">Percentiles are absent when captured spans lack valid duration timestamps.</p><LineChart title="Span P95 latency" points={data.series} readValue={point=>point.span_p95_ms} unit="ms"/></section>
+        <section className="tl-card"><h3>Span latency percentiles</h3><p className="tl-muted">Percentiles are absent when captured spans lack valid duration timestamps.</p><div className="tl-latency-series"><div><b>P50</b><LineChart title="Span P50 latency" points={data.series} readValue={point=>point.span_p50_ms} unit="ms"/></div><div><b>P95</b><LineChart title="Span P95 latency" points={data.series} readValue={point=>point.span_p95_ms} unit="ms"/></div><div><b>P99</b><LineChart title="Span P99 latency" points={data.series} readValue={point=>point.span_p99_ms} unit="ms"/></div></div></section>
         <section className="tl-card"><h3>Incident frequency</h3><p className="tl-muted">Uses persisted incident occurrence timestamps.</p><LineChart title="Incidents per interval" points={data.series} readValue={point=>point.incidents} unit="incidents"/></section>
         <section className="tl-card"><h3>Service health distribution</h3><div className="tl-analytics-bars">{Object.entries(health).map(([key,value])=><div key={key}><span>{key}</span><b>{value}</b><i style={{width:`${data.summary.services?value/data.summary.services*100:0}%`}}/></div>)}</div><p className="tl-muted">Healthy means telemetry was received for this classification and no active linked alert exists; unknown is not healthy.</p></section>
         <section className="tl-card"><h3>Top services by observed error ratio</h3>{topError.length?topError.map(item=><button className="tl-analytics-rank" key={item.component_id} onClick={()=>onOpenService(item.component_id)}><span>{item.name} · {item.environment}</span><b>{numberLabel(item.error_rate===null||item.error_rate===undefined?null:item.error_rate*100,'%')}</b></button>):<p className="tl-analytics-chart-empty">No error-status spans were returned for this scope.</p>}</section>
