@@ -156,6 +156,64 @@ The verifier is separate from model-generated reasoning. A model can recommend a
 
 ---
 
+## Verified implementation status
+
+The project team has exercised the implemented product workflows in the hosted demo environment, including the incident lifecycle, AI investigations, evidence and telemetry views, service/project workflows, dashboards and analytics, and the Hindsight learning loop. This section describes the working implementation, not a proposed roadmap.
+
+The end-to-end Hindsight check covered both sides of the memory lifecycle:
+
+1. Resolve an incident and record the engineer-confirmed root cause, remediation, outcome and lessons.
+2. Retain that confirmed experience in the project-scoped Hindsight bank.
+3. Create a later related incident in the same project/service context.
+4. Run another investigation and confirm that relevant historical experience is recalled and made available to the Lead investigator.
+5. Check the historical remediation against current architecture and evidence rather than automatically replaying it.
+
+The team has also exercised the incident creation and investigation workflow, evidence inspection, service telemetry, dashboard/analytics views, and the synthetic E2E Lab scenarios. CI remains an additional automated quality gate; live workflow testing and CI are different kinds of verification. See the workflow runs for the latest automated result.
+
+> **Scope of this statement:** these are team-tested application workflows in the demo environment. They are not a claim of independent third-party security certification, formal production-readiness certification, or testing against every possible customer infrastructure.
+
+## LangGraph workflow: from raw signals to a defensible report
+
+LangGraph coordinates the investigation as a stateful workflow. It passes a typed investigation state containing the incident and tenant scope, collected facts, remediation candidates, challenger assessments, verification results and final report. This is more than a linear prompt chain: each stage works from shared, bounded state, and the final safety decision is kept outside the LLM.
+
+```mermaid
+flowchart TD
+  START([Investigation request]) --> COLLECT[Collect scoped incident context]
+  COLLECT --> FACTS[Load evidence, telemetry and temporal architecture]
+  FACTS --> MEMORY[Recall Hindsight experiences]
+  MEMORY --> LEAD[Lead investigator proposes hypotheses and checks]
+  LEAD --> BLIND[Blind Challenger forms an independent assessment]
+  BLIND --> FALSIFY[Falsification Challenger tests claims and evidence]
+  FALSIFY --> ARBITER[Deterministic Arbiter validates evidence and assumptions]
+  ARBITER --> VERIFY[Verify remediation against current architecture]
+  VERIFY --> REPORT[Persist structured investigation report]
+  REPORT --> END([Return report for engineer review])
+```
+
+### What each stage contributes
+
+| Workflow stage | Input | Output and responsibility |
+|---|---|---|
+| Scoped collection | Authenticated organization, project, incident, component and environment | Rejects out-of-scope incident/component references and gathers relevant persisted evidence, architecture events and telemetry |
+| Historical recall | Current incident context and project/component/environment scope | Retrieves relevant Hindsight memories; uses PostgreSQL full-text recall when Hindsight is not configured or unavailable |
+| Lead investigation | Collected facts, telemetry references and recalled experience | Produces a structured summary, hypotheses, evidence references and recommended checks |
+| Blind Challenger | Incident facts without the Lead's conclusions | Independently assesses the incident and can propose an alternative hypothesis |
+| Falsification Challenger | Lead claims and available evidence | Identifies unsupported claims, contradictions and missing critical evidence |
+| Deterministic Arbiter | Accepted assumptions, evidence provenance and architecture state | Checks what is supported, contradicted or not sufficiently established; can abstain |
+| Remediation verification | Candidate remediation and its preconditions | Evaluates preconditions against the reconstructed architecture and eligible evidence |
+| Report persistence | Workflow findings and verification results | Saves a structured report for the SRE workspace and human review |
+
+The graph deliberately separates **probabilistic reasoning** from **deterministic verification**. The Lead and Challengers help explore explanations; they do not vote a remediation into production. Hindsight supplies historical context; it does not act as the authority for current system state. The Arbiter and verifier evaluate persisted assumptions and evidence, and the engineer remains responsible for operational action.
+
+### Why the workflow is distinctive
+
+- **Memory is in the investigation path:** Hindsight recall is available to the Lead when analysing a later incident, rather than being an isolated chat-history feature.
+- **Independent challenge:** a blind second perspective can identify a plausible alternative without anchoring on the Lead's answer.
+- **Explicit falsification:** a separate review stage looks for unsupported claims, contradictions and missing evidence.
+- **Evidence-backed arbitration:** the system validates references, scope, provenance and temporal assumptions instead of trusting fluent model output.
+- **Temporal safety:** historical fixes are checked against the architecture that exists now, not assumed to remain valid forever.
+- **Human-controlled learning:** only engineer-confirmed incident outcomes are promoted into durable operational experience.
+
 ## End-to-end architecture
 
 ```mermaid
