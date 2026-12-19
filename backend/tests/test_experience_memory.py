@@ -81,7 +81,8 @@ def test_hindsight_retention_timeout_and_provider_error_are_visible(monkeypatch)
 
 
 def test_recall_filters_structured_scope_and_keeps_provenance(monkeypatch) -> None:
-    organization_id, wanted_project, wrong_project = uuid4(), uuid4(), uuid4()
+    organization_id, wrong_organization = uuid4(), uuid4()
+    wanted_project, wrong_project = uuid4(), uuid4()
     monkeypatch.setattr(experience_memory, "get_settings", lambda: SimpleNamespace(
         hindsight_api_key=SecretStr("hsk-test-only"), hindsight_base_url="https://memory.example"))
 
@@ -89,8 +90,15 @@ def test_recall_filters_structured_scope_and_keeps_provenance(monkeypatch) -> No
         def raise_for_status(self): pass
         def json(self):
             return {"results": [
-                {"id": "irrelevant", "text": "wrong service remediation", "metadata":
-                 {"project_id": str(wrong_project), "component_id": "wrong", "environment": "dev"}},
+                {"id": "wrong-project", "text": "wrong project", "metadata":
+                 {"project_id": str(wrong_project), "component_id": "orders", "environment": "prod"}},
+                {"id": "wrong-organization", "text": "wrong organization", "metadata":
+                 {"organization_id": str(wrong_organization), "project_id": str(wanted_project),
+                  "component_id": "orders", "environment": "prod"}},
+                {"id": "wrong-component", "text": "wrong component", "metadata":
+                 {"project_id": str(wanted_project), "component_id": "payments", "environment": "prod"}},
+                {"id": "wrong-environment", "text": "wrong environment", "metadata":
+                 {"project_id": str(wanted_project), "component_id": "orders", "environment": "dev"}},
                 {"id": "candidate", "text": "historical pool fix", "score": 0.91, "metadata":
                  {"project_id": str(wanted_project), "component_id": "orders", "environment": "prod",
                   "incident_id": "inc-1", "confirmed_at": "2026-01-01T00:00:00Z"}},

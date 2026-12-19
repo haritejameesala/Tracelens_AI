@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import json\nfrom typing import Any
+import json
+from typing import Any
 from uuid import UUID
 
 import httpx
@@ -97,10 +98,15 @@ def recall_experiences(organization_id: UUID, query: str, limit: int = 10,
                     metadata[key] = embedded[key]
         checks = (("organization_id", organization_id), ("project_id", project_id),
                   ("component_id", component_id), ("environment", environment))
+        # The bank identifier is server-derived from the authenticated tenant and
+        # project. Explicit contradictory metadata is never allowed to escape
+        # that boundary, even when the provider search returns it.
+        if any(expected is not None and metadata.get(key) is not None
+               and str(metadata[key]) != str(expected)
+               for key, expected in checks):
+            continue
         scope_verified = all(
-            expected is None or (
-                metadata.get(key) is not None and str(metadata[key]) == str(expected)
-            )
+            expected is None or key == "organization_id" or metadata.get(key) is not None
             for key, expected in checks
         )
         normalized.append({"id": str(item.get("id", "")),
