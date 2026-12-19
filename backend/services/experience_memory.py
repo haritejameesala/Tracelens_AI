@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json\nfrom typing import Any
 from uuid import UUID
 
 import httpx
@@ -81,22 +81,37 @@ def recall_experiences(organization_id: UUID, query: str, limit: int = 10,
     for item in results:
         if not isinstance(item, dict):
             continue
-        metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        # Cloud retrieval is already isolated by the organization bank. Apply any
-        # available structured scope metadata locally; absent metadata stays advisory.
-        checks = (("project_id", project_id), ("component_id", component_id),
-                  ("environment", environment))
-        if any(expected is not None and metadata.get(key) is not None
-               and str(metadata[key]) != str(expected) for key, expected in checks):
-            continue
+        metadata = dict(item.get("metadata")) if isinstance(item.get("metadata"), dict) else {}
+        raw_text = str(item.get("text", item.get("content", "")))
+        # TraceLens stores a structured JSON experience in the memory content as
+        # well as provider metadata. Older memories may have no provider metadata;
+        # recover the embedded provenance, but never infer missing scope.
+        try:
+            embedded = json.loads(raw_text)
+        except (TypeError, ValueError):
+            embedded = {}
+        if isinstance(embedded, dict):
+            for key in ("organization_id", "project_id", "incident_id", "component_id",
+                        "environment", "confirmed_at", "outcome_id", "record_type"):
+                if key not in metadata and embedded.get(key) is not None:
+                    metadata[key] = embedded[key]
+        checks = (("organization_id", organization_id), ("project_id", project_id),
+                  ("component_id", component_id), ("environment", environment))
+        scope_verified = all(
+            expected is None or (
+                metadata.get(key) is not None and str(metadata[key]) == str(expected)
+            )
+            for key, expected in checks
+        )
         normalized.append({"id": str(item.get("id", "")),
                            "incident_id": str(metadata.get("incident_id", "")) or None,
                            "project_id": str(metadata.get("project_id", "")) or None,
                            "component_id": str(metadata.get("component_id", "")) or None,
                            "environment": str(metadata.get("environment", "")) or None,
-                           "text": str(item.get("text", item.get("content", "")))[:2000],
+                           "text": raw_text[:2000],
                            "source": "hindsight_cloud", "relevance": item.get("score"),
                            "historical_at": metadata.get("confirmed_at"),
+                           "scope_verified": scope_verified,
                            "provenance": metadata})
         if len(normalized) >= limit:
             break
