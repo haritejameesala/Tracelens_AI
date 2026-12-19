@@ -1,247 +1,400 @@
 # TraceLens
 
 <p align="center">
-  <strong>Memory-augmented incident response that checks whether yesterday's fix is still safe today.</strong>
+  <strong>Evidence-first SRE incident response with persistent operational memory and deterministic remediation verification.</strong>
 </p>
 
 <p align="center">
   <a href="https://tracelens-frontend-production.up.railway.app">Live application</a> ·
-  <a href="https://tracelensai-production.up.railway.app/docs">API reference</a> ·
+  <a href="https://tracelensai-production.up.railway.app/docs">API documentation</a> ·
   <a href="docs/DEMO_WALKTHROUGH.md">Demo walkthrough</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/haritejameesala/Tracelens_AI/actions/workflows/ci.yml"><img src="https://github.com/haritejameesala/Tracelens_AI/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/Python-3.12%2B-blue" alt="Python">
-  <img src="https://img.shields.io/badge/API-FastAPI-009688" alt="FastAPI">
-  <img src="https://img.shields.io/badge/UI-React%20%2B%20TypeScript-3178C6" alt="React and TypeScript">
-  <img src="https://img.shields.io/badge/Database-PostgreSQL-4169E1" alt="PostgreSQL">
-  <img src="https://img.shields.io/badge/Workflow-LangGraph-1C3C3C" alt="LangGraph">
+  <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python">
+  <img src="https://img.shields.io/badge/FastAPI-API-009688" alt="FastAPI">
+  <img src="https://img.shields.io/badge/React-TypeScript-3178C6" alt="React and TypeScript">
+  <img src="https://img.shields.io/badge/PostgreSQL-database-4169E1" alt="PostgreSQL">
+  <img src="https://img.shields.io/badge/LangGraph-orchestration-1C3C3C" alt="LangGraph">
   <a href="https://hindsight.vectorize.io/"><img src="https://img.shields.io/badge/Memory-Hindsight-7C3AED" alt="Hindsight"></a>
 </p>
 
-TraceLens is an evidence-first SRE incident response and operational learning platform. It combines OpenTelemetry ingestion, project-scoped incident context, persistent operational memory, multi-perspective investigation and deterministic remediation verification.
+TraceLens is a multi-tenant incident response and operational learning platform for SRE and platform engineering teams. It brings together telemetry ingestion, incident and evidence management, service architecture history, AI-assisted investigation, persistent incident outcomes, and deterministic remediation verification.
 
-**The core idea:** when an engineer confirms how an incident was resolved, TraceLens preserves that experience. When a similar incident happens later, it can recall the earlier experience through [Hindsight](https://hindsight.vectorize.io/) and check the old remediation's assumptions against the system's current architecture and evidence. The agent helps an engineer reason; it does not automatically change production.
+The platform addresses a recurring operational problem: engineers repeatedly investigate similar failures, while historical remediations can become unsafe as services, dependencies and infrastructure change. TraceLens preserves engineer-confirmed incident experience and makes it available to later investigations. It then evaluates remediation assumptions against the architecture and evidence available for the current investigation.
 
-> **Demo environment:** the hosted application is a demonstration deployment. Do not submit real customer data, production secrets or live production telemetry.
-
----
-
-## Why TraceLens?
-
-Incident response often starts from scratch. The last root cause may be buried in a ticket, and a fix that worked months ago may no longer be safe after a topology or configuration change. A language model can make this worse if it repeats a plausible historical fix without checking whether its assumptions still hold.
-
-TraceLens connects three things that are usually separated:
-
-1. **Operational evidence** — traces, metrics, logs, alerts and service architecture.
-2. **Confirmed experience** — what an engineer established about a previous incident, including its remediation and observed outcome.
-3. **Current-state verification** — whether the assumptions behind that historical remediation are supported by today's scoped architecture and evidence.
-
-## The learning loop
-
-1. **Observe:** ingest telemetry and incident context.
-2. **Investigate:** gather persisted evidence and the relevant service/architecture history.
-3. **Recall:** retrieve related confirmed experiences from the project's Hindsight memory bank.
-4. **Challenge:** examine hypotheses from independent investigation perspectives.
-5. **Verify:** evaluate remediation preconditions against current architecture and eligible evidence.
-6. **Learn:** after an engineer confirms the outcome, persist it and queue it for Hindsight retention.
-
-`PostgreSQL outcome → Hindsight retention → later scoped recall → current-state verification → engineer review`
-
-### What makes the memory useful?
-
-TraceLens stores structured, engineer-confirmed operational outcomes—not arbitrary chat transcripts. The record can include the confirmed cause, remediation, observed outcome, lessons, evidence references, project/component/environment scope, architecture snapshot and accepted assumptions.
-
-| Memory operation | Implementation |
-|---|---|
-| Durable record | Confirmed outcome and provenance are stored in PostgreSQL |
-| Provider retention | A worker retains the structured experience in a project-scoped Hindsight bank |
-| Retry safety | The outcome UUID is the stable Hindsight document ID; retention state and retries are persisted |
-| Later recall | A subsequent investigation searches the relevant Hindsight bank |
-| Scope protection | Returned memory metadata is checked against organization, project, component and environment |
-| Safe use | Recalled experience is historical context for the Lead investigator—not current evidence or an authorization |
-| Resilience | PostgreSQL full-text recall is available as a fallback when Hindsight is not configured or unavailable |
-
-**Be precise about provider status:** a PostgreSQL fallback result is not a Hindsight recall. The application exposes provider state rather than presenting fallback data as a successful provider response.
-
-See [Operational memory](docs/OPERATIONAL_MEMORY.md) for the retention lifecycle, data model, API surface, retry behavior and benchmark limitations.
+> **Deployment notice:** the hosted application is a demonstration environment. Do not submit real customer data, production secrets or live production telemetry.
 
 ---
 
-## How an investigation works
+## Contents
 
-TraceLens uses a stateful [LangGraph](https://github.com/langchain-ai/langgraph) workflow. It does not ask one model to produce an answer and then grade itself.
+- [Product overview](#product-overview)
+- [Core capabilities](#core-capabilities)
+- [Investigation workflow](#investigation-workflow)
+- [Operational memory and Hindsight](#operational-memory-and-hindsight)
+- [Temporal architecture and verification](#temporal-architecture-and-verification)
+- [System architecture](#system-architecture)
+- [Product screenshots](#product-screenshots)
+- [Technology stack](#technology-stack)
+- [Repository layout](#repository-layout)
+- [Run locally](#run-locally)
+- [Configuration](#configuration)
+- [API surface](#api-surface)
+- [Synthetic E2E Lab](#synthetic-e2e-lab)
+- [Tests](#tests)
+- [Trust boundaries and limitations](#trust-boundaries-and-limitations)
+- [Documentation](#documentation)
 
-| Stage | In plain English |
+## Product overview
+
+TraceLens is built around three connected information sources:
+
+| Information | What it contributes |
 |---|---|
-| Scoped collection | Loads incident, telemetry, evidence and architecture records the authenticated project is allowed to access |
-| Hindsight recall | Finds relevant confirmed experiences from the matching project context |
-| Lead investigator | Builds a structured explanation, hypotheses and diagnostic checks |
-| Blind Challenger | Independently reviews the incident facts without seeing the Lead's conclusions, reducing anchoring |
-| Falsification Challenger | Looks for unsupported claims, conflicting evidence and missing critical facts |
-| Deterministic Arbiter | Checks evidence identity, scope, provenance and accepted assumptions; it can abstain |
-| Remediation verifier | Tests whether the historical fix's preconditions hold in the evaluated architecture/time scope |
-| Human engineer | Reviews the result, confirms outcomes and owns operational decisions |
+| **Operational signals** | OpenTelemetry traces, metrics and logs, alerts, persisted evidence and service context |
+| **Historical experience** | Engineer-confirmed root causes, remediations, outcomes, lessons and their provenance |
+| **Current system state** | Time-aware service attributes, dependencies, accepted assumptions and evidence used to evaluate remediation applicability |
 
-The LLM stages support investigation; they do not vote a fix into production. Hindsight supplies historical context, not authority about the current system.
+A typical workflow is:
 
-### Investigation flow
+1. An organization creates a project and registers its services/components.
+2. Telemetry and alerts are ingested with project scope and source metadata.
+3. An engineer creates or selects an incident and reviews its evidence.
+4. TraceLens runs an investigation using scoped evidence, architecture and relevant historical experience.
+5. Candidate remediations are evaluated against accepted preconditions and current architecture.
+6. An engineer records the confirmed root cause, remediation, observed outcome and lessons.
+7. The confirmed outcome is persisted in PostgreSQL and queued for Hindsight retention when the provider is configured.
+8. A later investigation can recall that experience as advisory historical context.
+
+## Core capabilities
+
+### Organization and project management
+
+- Organization registration, login and authenticated user profiles.
+- Organization-level and project-level roles.
+- Project creation and updates.
+- Project membership management, invitations, acceptance, removal and role updates.
+- Organization member and project member views.
+- Project-scoped authorization for operational resources.
+
+### Incident and operational workflows
+
+- Incident creation, listing, workspace details and resolution.
+- Incident-linked evidence, alerts, follow-ups and timeline context.
+- Alert ingestion endpoints, including Alertmanager-compatible ingestion.
+- Alert acknowledgement, resolution and reopening.
+- Follow-up creation and status updates.
+- Engineer-confirmed incident outcomes with root cause, remediation, outcome and lessons.
+
+### Telemetry and evidence
+
+- Project-scoped OTLP/HTTP ingestion for traces, metrics and logs.
+- Project-specific ingest credentials; raw credentials are returned only at creation and hashes are stored.
+- Credential expiry and revocation.
+- Explicit credential trust classifications and audited production-trust review.
+- Persisted evidence with source, authority, classification, timestamps and scope.
+- Service telemetry views and project service discovery.
+- Bounded analytics over persisted OTLP evidence.
+
+### Service architecture and remediation
+
+- Registered components/services with environment and region context.
+- Time-versioned architecture events for attribute changes, dependencies and identity changes.
+- Architecture state reconstruction using valid time and recorded/known time.
+- Remediation records and structured preconditions.
+- Assumption lifecycle transitions, including evidence-linked, corroborated, accepted and rejected states.
+- Deterministic verification with `APPLICABLE`, `CONTRADICTED` and `REQUIRES_REVALIDATION` outcomes.
+
+### Investigation and operational memory
+
+- Stateful LangGraph investigation workflow.
+- Lead investigation, blind alternative-hypothesis review and falsification review.
+- Evidence and telemetry references in structured investigation reports.
+- Deterministic arbitration and remediation verification kept separate from model-generated reasoning.
+- Confirmed outcome memory, Hindsight retention/retry lifecycle, memory library and version history.
+- Memory conflict detection and human resolution workflows.
+- Remediation execution records with evidence-backed effectiveness review and recurrence observation.
+
+### Analytics and workspaces
+
+- Project Overview and bounded SRE analytics.
+- Service observability workspace.
+- Incident workspace and investigation history.
+- Memory Explorer for outcomes, retention state, conflicts, architecture comparisons and remediation review.
+- Evidence and memory relationship visualizations.
+
+## Investigation workflow
+
+The investigation graph is implemented in `backend/services/investigation.py`. Its current graph is a sequential LangGraph state machine:
 
 ```mermaid
 flowchart TD
-  A[Incident request] --> B[Collect scoped evidence and architecture]
-  B --> C[Recall confirmed experience from Hindsight]
-  C --> D[Lead investigator]
-  D --> E[Blind Challenger]
-  E --> F[Falsification Challenger]
-  F --> G[Deterministic Arbiter]
-  G --> H[Temporal remediation verification]
-  H --> I[Persist report for engineer review]
+  A[Investigation requested] --> B[Collect scoped incident facts]
+  B --> C[Recall operational experience and build hypotheses]
+  C --> D[Blind and falsification challenger review]
+  D --> E[Deterministic remediation verification]
+  E --> F[Persist investigation report]
 ```
 
-## The important safety check: does the old fix still apply?
+| Stage | Responsibility |
+|---|---|
+| **Collection** | Validates that the incident and component belong to the selected organization/project; loads evidence, architecture state, architecture events, remediation candidates and telemetry |
+| **Historical recall** | Retrieves scoped Hindsight memories when configured and supplements them with locally stored confirmed outcomes |
+| **Lead investigation** | Produces a structured summary, hypotheses and recommended checks using the configured model; evidence-only mode remains available without a model key |
+| **Blind Challenger** | Independently assesses the incident context and may propose an alternative hypothesis without relying on the Lead's conclusion |
+| **Falsification Challenger** | Reviews claims for unsupported evidence, contradictions and missing critical evidence |
+| **Arbitration** | Records whether the Lead's conclusion is supported or whether human triage is required; challenger output does not replace deterministic verification |
+| **Verification** | Evaluates persisted remediation assumptions against time-scoped architecture and eligible evidence |
+| **Persistence** | Saves the report and provenance for the incident workspace |
 
-TraceLens models architecture as a timeline. It distinguishes:
+The Lead and Challenger stages assist analysis. Their output is not permission to execute a production change. If required model/challenger configuration or evidence is unavailable, the report can expose evidence-only or human-triage behavior instead of manufacturing certainty.
 
-- **Valid time:** when an architecture fact was true in the real system.
-- **Recorded time:** when TraceLens learned or recorded that fact.
+## Operational memory and Hindsight
 
-A remembered remediation is checked against the relevant architecture and evidence rather than replayed blindly.
+TraceLens uses [Hindsight](https://hindsight.vectorize.io/) as an optional semantic memory provider for confirmed operational experiences. PostgreSQL remains the durable source of truth for incident outcomes, structured snapshots, provenance, versions and retry state.
+
+### What is retained
+
+A confirmed experience is assembled from persisted records. Depending on what is available, the structured snapshot includes:
+
+- Organization, project, component, environment, incident and outcome identifiers.
+- Incident title and description.
+- Engineer-confirmed root cause, remediation, observed outcome and lessons.
+- Relevant evidence identifiers and provenance.
+- Architecture snapshot and fingerprint at confirmation time.
+- Accepted operational assumptions and their source references.
+- Available verification result and provenance.
+- Confirmation timestamp and memory version.
+
+The memory builder does not infer accepted assumptions from narrative text. It includes assumptions only when their persisted lifecycle and source records satisfy the implementation's requirements.
+
+### Retention lifecycle
+
+The confirmed outcome is committed to PostgreSQL first. A database-backed worker processes due retention work and calls Hindsight when configured.
+
+```text
+pending -> processing -> retained
+                     -> failed -> processing -> retained
+                     -> not_configured -> retry when due/configuration changes
+```
+
+- The outcome UUID is used as the stable Hindsight document ID.
+- Retention uses replace/upsert semantics so retries do not create a new logical memory for the same outcome.
+- Attempt count, timestamps, retry schedule and bounded error category are persisted.
+- Retry backoff starts at 30 seconds and is capped at six hours.
+- Missing provider configuration is represented as `not_configured`; it is not reported as successful retention.
+- PostgreSQL row locking and `SKIP LOCKED` are used to claim due work safely across worker replicas.
+
+### Recall behavior
+
+During investigation, TraceLens searches the project-scoped Hindsight bank and checks returned metadata against the expected organization, project, component and environment. Locally stored confirmed outcomes can also be searched through PostgreSQL full-text retrieval.
+
+The report distinguishes provider state and memory source. In particular:
+
+- A Hindsight result is provider-backed historical recall.
+- A PostgreSQL result is a local fallback.
+- `connected_empty` means the provider request completed but did not return a matching memory.
+- A local fallback result must never be described as a successful Hindsight recall.
+
+Recalled memories are advisory context for the Lead investigator. They do not become current evidence, accepted assumptions or Arbiter verdicts merely because they were retrieved.
+
+For the complete memory schema, API, correction/version behavior, Memory Critic, effectiveness review and benchmark caveats, see [Operational memory](docs/OPERATIONAL_MEMORY.md).
+
+## Temporal architecture and verification
+
+TraceLens stores architecture as a sequence of events rather than treating a service diagram as timeless truth.
+
+- **Valid time** describes when an architecture fact was true in the system.
+- **Recorded/known time** describes when TraceLens learned or recorded that fact.
+
+The architecture service can reconstruct state for a requested valid-time and known-time view. A remediation contains structured preconditions (assumptions) tied to a component, environment and optional region. Assumptions have a lifecycle and source references.
+
+The verifier checks each required accepted precondition against the reconstructed architecture and evidence. Evidence must satisfy scope, provenance, authority, verification and freshness checks. It also checks that the evidence payload agrees with the architecture event it supports.
 
 | Verdict | Meaning |
 |---|---|
-| `APPLICABLE` | Required accepted preconditions are established for the evaluated scope and time |
-| `CONTRADICTED` | Evidence establishes that a required precondition is false |
-| `REQUIRES_REVALIDATION` | A precondition cannot be established safely because evidence is missing, stale, unknown or untrusted |
+| `APPLICABLE` | All required accepted preconditions are established by eligible evidence in the evaluated scope and time |
+| `CONTRADICTED` | At least one required precondition is authoritatively established as violated |
+| `REQUIRES_REVALIDATION` | The remediation is not known at the cutoff, no required accepted preconditions exist, or required evidence is missing, stale, conflicting or otherwise insufficient |
 
-A model-generated recommendation cannot manufacture a verifier verdict. Missing evidence should lead to revalidation or human triage—not an invented pass.
+An applicability verdict is not a guarantee that a remediation will resolve an incident. Verification is a bounded assessment of recorded assumptions and eligible evidence; it does not execute the remediation.
 
----
+## System architecture
 
-## Product preview
-
-The following screenshots come from the authenticated E2E Lab workspace and use synthetic demo records. They show product workflows and visualizations; they are not production customer data or proof of a live Hindsight-provider recall.
-
-| Incident workspace | Evidence relationships |
-|---|---|
-| ![Incident resolution workspace](screenshots/05-incident-resolution.webp) | ![Evidence relationship graph](screenshots/07-evidence-relationship-graph.webp) |
-| **Incident resolution and outcome capture** | **Evidence relationship exploration** |
-
-| Architecture history | Remediation verification |
-|---|---|
-| ![Architecture history](screenshots/03-architecture-history.webp) | ![Deterministic verification](screenshots/02-deterministic-verification.webp) |
-| **Temporal service architecture** | **Evidence-backed verification result** |
-
-| Alerts | Memory explorer |
-|---|---|
-| ![Alerts workspace](screenshots/04-alerts.webp) | ![Memory relationships](screenshots/08-memory-relationship-graph.webp) |
-| **Alert ingestion and triage** | **Memory relationship exploration** |
-
-The memory retrieval screenshot is intentionally not used as proof of provider recall: it shows a local PostgreSQL fallback while Hindsight reports `connected_empty`. See the [demo walkthrough](docs/DEMO_WALKTHROUGH.md) for the full screenshot guide and evidence boundaries.
-
----
-
-## Architecture
+The following diagram describes the current repository implementation. It is a documentation view only; the architecture and runtime code are unchanged by this README.
 
 ```mermaid
 flowchart TB
-  subgraph Sources[Operational inputs]
-    OTel[OpenTelemetry traces, metrics, logs]
-    Alerts[Alerts and incident reports]
-    Changes[Service and architecture changes]
+  subgraph Inputs[Operational inputs]
+    OTLP[Project-scoped OTLP traces, metrics and logs]
+    AlertIn[Alert ingestion]
+    ArchIn[Service and architecture events]
   end
 
-  subgraph Platform[TraceLens]
-    UI[React + TypeScript workspace]
-    API[FastAPI + tenant authorization]
-    PG[(PostgreSQL system of record)]
-    Worker[Durable worker]
+  subgraph App[TraceLens application]
+    Web[React and TypeScript workspace]
+    API[FastAPI API and authorization]
+    DB[(PostgreSQL)]
+    Worker[PostgreSQL-backed worker]
     Graph[LangGraph investigation]
     Verify[Deterministic verifier]
   end
 
-  subgraph Memory[Experience memory]
-    H[Hindsight project-scoped bank]
+  subgraph Memory[Experience memory provider]
+    Hindsight[Hindsight bank]
   end
 
-  OTel --> API
-  Alerts --> API
-  Changes --> API
-  UI <--> API
-  API <--> PG
-  API --> Worker --> Graph
-  Graph <--> PG
-  Graph <--> H
-  Graph --> Verify --> PG
-  Graph --> API
+  OTLP --> API
+  AlertIn --> API
+  ArchIn --> API
+  Web <--> API
+  API <--> DB
+  API --> Worker
+  Worker --> Graph
+  Graph <--> DB
+  Graph <--> Hindsight
+  Graph --> Verify
+  Verify --> DB
+  Graph --> DB
 ```
 
-PostgreSQL stores incidents, evidence, architecture events, confirmed outcomes, reports and durable work state. Hindsight is the semantic experience-retrieval layer. The worker handles durable investigation and memory-retention work.
+PostgreSQL stores application records and durable job/outbox state. Hindsight is an external memory provider, not a replacement for the relational database. The API and worker are separate processes and use the same database configuration.
 
-### Technology
+## Product screenshots
+
+Screenshots below are captured from the authenticated E2E Lab workspace and contain synthetic demo records. They illustrate the UI; they are not production customer data.
+
+| Incident resolution | Alerts |
+|---|---|
+| ![Incident resolution workspace](screenshots/05-incident-resolution.webp) | ![Alerts workspace](screenshots/04-alerts.webp) |
+
+| Architecture history | Deterministic verification |
+|---|---|
+| ![Architecture history workspace](screenshots/03-architecture-history.webp) | ![Deterministic verification workspace](screenshots/02-deterministic-verification.webp) |
+
+| Evidence relationships | Memory relationships |
+|---|---|
+| ![Evidence relationship graph](screenshots/07-evidence-relationship-graph.webp) | ![Memory relationship graph](screenshots/08-memory-relationship-graph.webp) |
+
+The memory retrieval screenshot in the repository shows a PostgreSQL fallback result while Hindsight reports `connected_empty`. It demonstrates fallback/status transparency, not successful Hindsight provider recall. See the [visual demo walkthrough](docs/DEMO_WALKTHROUGH.md) for the full screenshot interpretation and demonstration sequence.
+
+## Technology stack
 
 | Layer | Technologies |
 |---|---|
-| Frontend | React, TypeScript, Vite, Tailwind CSS, Base UI |
-| Backend | Python, FastAPI, SQLAlchemy, Pydantic |
-| Agent orchestration | LangGraph; Lead and Challenger investigation stages |
-| Memory | Hindsight Cloud integration with PostgreSQL fallback |
-| Database | PostgreSQL, Alembic |
-| Telemetry | OpenTelemetry OTLP traces, metrics and logs |
+| Frontend | React, TypeScript, Vite, Tailwind CSS, Base UI, Lucide |
+| Backend API | Python, FastAPI, Pydantic, SQLAlchemy |
+| Agent workflow | LangGraph |
+| Persistent database | PostgreSQL, SQLAlchemy ORM, Alembic migrations |
+| Experience memory | Hindsight Cloud adapter with PostgreSQL full-text fallback |
+| Telemetry | OpenTelemetry OTLP/HTTP ingestion |
+| Optional model provider | Groq-compatible chat completions API |
 | Deployment | Docker, Railway |
-| Quality | Pytest, Ruff, Vitest, TypeScript/Vite build, GitHub Actions |
+| Testing | Pytest, Ruff, Vitest, TypeScript/Vite build, GitHub Actions |
 
----
+## Repository layout
 
-## Try it
+```text
+.
+├── backend/
+│   ├── api.py                 # FastAPI routes and request orchestration
+│   ├── main.py                # ASGI application entry point
+│   ├── worker.py              # Durable investigation and memory-retention worker
+│   ├── models.py              # SQLAlchemy persistence models
+│   ├── schemas.py             # Pydantic request/response contracts
+│   ├── config.py              # Environment-backed settings
+│   ├── evaluation/            # Operational-memory benchmark
+│   ├── services/
+│   │   ├── investigation.py   # LangGraph investigation workflow
+│   │   ├── experience_memory.py
+│   │   ├── memory_retention.py
+│   │   ├── operational_memory.py
+│   │   ├── architecture.py
+│   │   ├── verifier.py
+│   │   ├── telemetry.py
+│   │   ├── otlp.py
+│   │   ├── analytics.py
+│   │   └── memory_critic.py
+│   └── tests/
+├── frontend/
+│   └── src/
+│       ├── components/         # Workspace, incident, service and memory views
+│       └── lib/api.ts          # Typed API client
+├── migrations/                 # Alembic schema migrations
+├── docs/                       # Architecture, operations, demo and security docs
+├── examples/tracelens-e2e-lab/ # Synthetic services and telemetry lab
+├── screenshots/
+├── docker-compose.yml          # Local PostgreSQL for the application
+├── Dockerfile
+├── railway.json
+└── pyproject.toml
+```
 
-### Hosted demo
+## Run locally
 
-- [Open the TraceLens application](https://tracelens-frontend-production.up.railway.app)
-- [Open the backend API documentation](https://tracelensai-production.up.railway.app/docs)
+### Prerequisites
 
-The hosted workspace currently uses its configured authentication flow; this repository does not publish shared guest credentials. Use an authorized demo account if one has been provided to you. The hosted environment is for demonstration only.
+- Python 3.10 or newer (Python 3.12 is recommended).
+- Node.js and npm for the frontend.
+- Docker Engine and Docker Compose.
+- PostgreSQL (the included Compose file starts PostgreSQL 16).
 
-### Run the backend locally
+### 1. Clone and start PostgreSQL
 
-**Prerequisites:** Python 3.12+, Node.js, npm and Docker.
+```bash
+git clone https://github.com/haritejameesala/Tracelens_AI.git
+cd Tracelens_AI
 
-1. Clone the repository and start PostgreSQL:
+docker compose up -d postgres
+docker compose ps
+```
 
-   ```bash
-   git clone https://github.com/haritejameesala/Tracelens_AI.git
-   cd Tracelens_AI
-   docker compose up -d postgres
-   ```
+The Compose service exposes PostgreSQL on `127.0.0.1:55432` and creates the local `tracelens` database.
 
-2. Create and configure the Python environment:
+### 2. Configure and install the backend
 
-   ```bash
-   python -m venv .venv
-   # Linux / macOS
-   source .venv/bin/activate
-   # Windows PowerShell: .venv\Scripts\Activate.ps1
+```bash
+python -m venv .venv
 
-   pip install -e ".[dev]"
-   cp .env.example .env
-   ```
+# Linux / macOS
+source .venv/bin/activate
 
-3. Edit `.env`. Set a unique `AUTH_SECRET` (at least 32 characters). The example database URL targets the Compose PostgreSQL service on `127.0.0.1:55432`. Groq and Hindsight credentials are optional; without them, provider-backed AI/memory features are not available and the application can use its configured evidence-only/local fallback paths.
+# Windows PowerShell
+# .venv\Scripts\Activate.ps1
 
-4. Apply migrations and start the API:
+pip install -e ".[dev]"
+cp .env.example .env
+```
 
-   ```bash
-   python -m alembic upgrade head
-   uvicorn backend.api:app --reload
-   ```
+On Windows, copy `.env.example` to `.env` manually if `cp` is unavailable.
 
-   API documentation is available at [http://localhost:8000/docs](http://localhost:8000/docs).
+Edit `.env` and set a unique `AUTH_SECRET` of at least 32 characters. The example `DATABASE_URL` is configured for the included Compose database.
 
-### Run the frontend locally
+### 3. Apply migrations and start the API
 
-In a second terminal:
+```bash
+python -m alembic upgrade head
+uvicorn backend.main:app --reload
+```
+
+The API is available at [http://localhost:8000](http://localhost:8000), with interactive OpenAPI documentation at [http://localhost:8000/docs](http://localhost:8000/docs).
+
+### 4. Start the background worker
+
+Open another terminal, activate the same virtual environment and run:
+
+```bash
+python -m backend.worker
+```
+
+The worker processes queued investigation jobs and due confirmed-outcome retention retries. It uses PostgreSQL for durable job claiming and retry state.
+
+### 5. Start the frontend
+
+Open a third terminal:
 
 ```bash
 cd frontend
@@ -249,21 +402,79 @@ npm ci
 npm run dev
 ```
 
-Vite prints the local development URL (typically [http://localhost:5173](http://localhost:5173)). The backend CORS configuration in `.env.example` includes that origin.
+The Vite development server normally runs at [http://localhost:5173](http://localhost:5173). The frontend API client defaults to `http://localhost:8000`; set `VITE_API_BASE_URL` in the frontend environment when using a different API origin.
 
-### Optional provider configuration
+### 6. Create an organization and sign in
 
-- `GROQ_API_KEY` enables the configured Groq-backed investigation model.
-- `HINDSIGHT_API_KEY` and `HINDSIGHT_BASE_URL` configure Hindsight Cloud memory operations.
-- PostgreSQL remains required for the application’s durable records and worker state.
+Open the frontend. Use the registration flow to create an organization, organization slug, administrator email and password. Then sign in with that organization slug and account. Create a project and register a component before trying project-scoped incident and telemetry workflows.
 
-Do not commit `.env` or provider credentials. For the full configuration and operational details, start with [Testing](docs/TESTING.md), [Security](docs/SECURITY.md) and [Operational memory](docs/OPERATIONAL_MEMORY.md).
+There are no shared demo credentials published in this repository.
 
----
+## Configuration
 
-## Testing and evidence boundaries
+Backend settings are loaded from `.env` using Pydantic Settings. The complete template is [.env.example](.env.example).
 
-Run backend checks from the repository root:
+| Variable | Purpose | Required |
+|---|---|---|
+| `APP_ENV` | Application environment; production validates security configuration | No |
+| `APP_NAME` | Application display name | No |
+| `DATABASE_URL` | PostgreSQL connection string using psycopg 3 | Yes |
+| `CORS_ORIGINS` | Comma-separated allowed frontend origins | For cross-origin frontend |
+| `AUTH_SECRET` | JWT signing secret; unique and at least 32 characters in production | Yes |
+| `ACCESS_TOKEN_MINUTES` | Access-token lifetime | No |
+| `GROQ_API_KEY` | Optional model provider credential for AI investigation/challenger calls | Optional |
+| `GROQ_BASE_URL` | OpenAI-compatible Groq API base URL | Optional |
+| `HINDSIGHT_API_KEY` | Optional Hindsight Cloud credential for retention and recall | Optional |
+| `HINDSIGHT_BASE_URL` | Hindsight API base URL | Optional |
+| `TELEMETRY_MODE` | `synthetic` or `providers`; production rejects synthetic mode | No |
+| `PROMETHEUS_URL`, `TEMPO_URL`, `LOKI_URL` | Optional external observability query endpoints | Optional |
+| `TELEMETRY_AUTH_TOKEN` | Optional shared token for configured read-only provider queries | Optional |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional OTLP/HTTP trace export endpoint for application instrumentation | Optional |
+
+Project-scoped OTLP ingestion credentials are created through the authenticated API. Do not configure a shared OTLP ingest token in `.env`. The raw project credential is returned once at creation; only its hash is stored.
+
+The external Prometheus, Tempo and Loki adapters currently report connectivity separately from data trust. Their returned samples are withheld when provider-side project ownership cannot be independently established. See [Telemetry provider trust](docs/TELEMETRY_PROVIDER_TRUST.md).
+
+Never commit `.env`, API keys, passwords, database URLs containing credentials or generated local secrets.
+
+## API surface
+
+The API is versioned under `/api/v1`. Interactive documentation at `/docs` is the authoritative request/response reference. The main route groups are:
+
+| Area | Representative endpoints |
+|---|---|
+| Authentication | `POST /auth/register`, `POST /auth/login`, `GET /auth/me` |
+| Organizations and projects | `/organizations/*`, `/projects/*` |
+| Membership and invitations | `/organizations/members`, `/projects/{id}/members`, `/projects/{id}/invitations` |
+| Components and evidence | `/components`, `/evidence` |
+| Incidents and workspaces | `/incidents`, `/incidents/{id}/workspace`, `/incidents/{id}/resolve` |
+| Alerts and follow-ups | `/alerts/*`, `/follow-ups` |
+| Telemetry | `/telemetry/components/{id}`, `/projects/{id}/telemetry/services` |
+| OTLP credentials | `/otlp-ingest-credentials` |
+| Architecture | `/architecture/events`, `/architecture/components/{id}/state`, `/architecture/components/{id}/events` |
+| Remediations and assumptions | `/remediations`, `/remediations/{id}/preconditions`, `/assumptions/{id}/lifecycle` |
+| Verification | `POST /verification`, `GET /verification/{id}` |
+| Investigations | `/incidents/{id}/investigations`, `/incidents/{id}/investigation-jobs`, `/investigations/{id}` |
+| Operational memory | `/memory/overview`, `/memory/library`, `/memory/recall`, `/memory/outcomes/*`, `/memory/conflicts/*`, `/memory/remediation/*` |
+| Analytics | `/projects/{id}/analytics` |
+
+## Synthetic E2E Lab
+
+The [TraceLens E2E Lab](examples/tracelens-e2e-lab/README.md) is a separate synthetic workload used to exercise TraceLens with realistic service telemetry. It contains an Orders API, a Legacy Worker, a dedicated lab PostgreSQL database and an optional PgBouncer path. The sample services emit OTLP traces, metrics and logs to a project-scoped TraceLens receiver.
+
+The lab includes:
+- Normal synthetic traffic generation.
+- A controlled connection-exhaustion scenario that produces a synthetic HTTP 503.
+- An optional architecture change that routes Orders API through PgBouncer while Legacy Worker remains direct-to-PostgreSQL.
+- Incident creation and evidence-scoped investigation guidance.
+- A server-defined TL0037 adversarial simulation with report-local synthetic signals.
+- Optional product-backed local demo setup and optional local Prometheus/Tempo/Loki/Grafana stack.
+
+Start with the [E2E Lab guide](examples/tracelens-e2e-lab/README.md). The lab database is separate from the TraceLens application database. The simulation's report-local synthetic signals are not provider evidence, are not retained in Hindsight and do not establish a production remediation verdict.
+
+## Tests
+
+Backend tests:
 
 ```bash
 python -m pytest backend/tests -q
@@ -271,45 +482,55 @@ ruff check backend
 python -m compileall -q backend
 ```
 
-Run frontend checks:
+Frontend tests and production build:
 
 ```bash
 cd frontend
+npm ci
 npm test -- --run
 npm run build
 ```
 
-CI tests and live provider checks are different. Ordinary automated tests mock optional external providers; a green CI run does not prove that Hindsight Cloud is reachable or that a real retain-and-recall cycle succeeded. Follow [Testing and validation](docs/TESTING.md) for the provider smoke-test requirements.
+E2E Lab contract tests:
 
-### What is real, and what is synthetic?
+```bash
+python -m pytest -q examples/tracelens-e2e-lab/tests
+```
 
-- The application includes authenticated project-scoped APIs, PostgreSQL persistence, the investigation workflow, memory-retention/retry handling, temporal verification and the React workspace.
-- The screenshots and E2E Lab examples use synthetic records and must be interpreted as such.
-- External Prometheus, Tempo and Loki samples are currently withheld when authenticated provider ownership cannot be established. Connectivity alone is not treated as proof of project-scoped data ownership; see [Telemetry provider trust](docs/TELEMETRY_PROVIDER_TRUST.md).
-- Hindsight provider recall must be distinguished from PostgreSQL fallback. The screenshot currently in this repository demonstrates the fallback/status UI, not a successful non-empty Hindsight recall.
-- TraceLens does not execute production remediation automatically. Engineers remain responsible for operational decisions.
+Optional browser/live tests have additional prerequisites and are not equivalent to the standard backend/frontend suite. See [Testing and validation](docs/TESTING.md) for provider smoke-test requirements and how to interpret CI.
 
----
+A green CI run validates only the checks configured in that workflow. Mocked provider tests do not prove Hindsight Cloud availability or a successful external retain-and-recall cycle.
+
+## Trust boundaries and limitations
+
+- Only engineer-confirmed outcomes are promoted into confirmed operational memory.
+- PostgreSQL is the durable record for outcomes, provenance, versions and retry state.
+- Hindsight recall is advisory historical context, not current-state evidence or a remediation authorization.
+- PostgreSQL fallback is not Hindsight provider recall.
+- OTLP credentials are project-scoped; telemetry authority depends on credential trust classification and review.
+- External Prometheus, Tempo and Loki samples are currently withheld when authenticated project ownership cannot be established, even if a query endpoint is reachable.
+- Analytics are bounded and disclose sampling/caps; some derived measures are estimates over sampled evidence, not complete raw telemetry.
+- Synthetic E2E Lab data and controlled simulation output must remain labelled synthetic.
+- Verification is limited by persisted assumptions, architecture history and eligible evidence. Missing or stale evidence leads to revalidation rather than an inferred pass.
+- TraceLens does not automatically execute production remediation.
+- The hosted demo is not a production environment or a security certification.
 
 ## Documentation
 
-| Document | What it covers |
+| Document | Description |
 |---|---|
-| [Demo walkthrough](docs/DEMO_WALKTHROUGH.md) | Product walkthrough, screenshot guide and demo narrative |
-| [Architecture](docs/ARCHITECTURE.md) | Components, data flow and trust boundaries |
-| [Operational memory](docs/OPERATIONAL_MEMORY.md) | Structured memory, Hindsight retention/recall, retries, APIs and limitations |
-| [Testing](docs/TESTING.md) | Backend/frontend checks, CI interpretation and provider validation |
-| [Security](docs/SECURITY.md) | Secrets, demo boundaries and safety model |
-| [Telemetry provider trust](docs/TELEMETRY_PROVIDER_TRUST.md) | OTLP credential trust and external provider limitations |
-| [Observability analytics](docs/OBSERVABILITY_ANALYTICS.md) | Analytics APIs, classifications, sampling and metric interpretation |
-| [E2E Lab](examples/tracelens-e2e-lab/README.md) | Synthetic telemetry and controlled incident scenarios |
-
-## Project status
-
-TraceLens is an actively developed hackathon project and demonstration platform. The repository documents implemented workflows and their current limitations; it should not be interpreted as a certification of production readiness. The hosted demo is useful for product exploration, while provider-specific claims should be supported by a captured run showing provider status and returned results.
+| [Architecture](docs/ARCHITECTURE.md) | Existing system components, investigation flow, memory lifecycle and trust boundaries |
+| [Demo walkthrough](docs/DEMO_WALKTHROUGH.md) | Screenshot guide, demo sequence and evidence-integrity notes |
+| [Hindsight demo](docs/HINDSIGHT_DEMO.md) | Hindsight setup and provider demonstration workflow |
+| [Operational memory](docs/OPERATIONAL_MEMORY.md) | Structured memory, retention/retry, recall, Memory Critic, APIs and benchmark |
+| [Observability analytics](docs/OBSERVABILITY_ANALYTICS.md) | Analytics query scope, classifications, sampling and metric interpretation |
+| [Security](docs/SECURITY.md) | Secrets, operational boundaries and security notes |
+| [Telemetry provider trust](docs/TELEMETRY_PROVIDER_TRUST.md) | OTLP credential trust and external provider sample limitations |
+| [Testing](docs/TESTING.md) | Test layers, local checks, E2E Lab and provider validation |
+| [E2E Lab](examples/tracelens-e2e-lab/README.md) | Synthetic workload setup, scenarios, telemetry and troubleshooting |
 
 ---
 
 <p align="center">
-  Built for engineers who want incident response to learn from the past without blindly trusting it.
+  <strong>TraceLens — learn from operational history, verify against the system that exists now.</strong>
 </p>
