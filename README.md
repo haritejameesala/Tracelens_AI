@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://tracelens-frontend-production.up.railway.app"><strong>Live demo</strong></a> ·
-  <a href="https://drive.google.com/drive/folders/1JgUGUhlKWH_IPMMBmUkd9oloyrlZ7zwN?usp=sharing"><strong>Demo video</strong></a> ·
+  <a href="https://drive.google.com/drive/folders/1JgUGUhlKWH_IPMMBmUkd9oloyrlZ7zwN?usp=sharing"><strong>Demo video (Drive folder)</strong></a> ·
   <a href="docs/HINDSIGHT_DEMO.md">Hindsight demo guide</a> ·
   <a href="https://tracelensai-production.up.railway.app/docs">API docs</a>
 </p>
@@ -42,7 +42,7 @@ But yesterday's fix is not automatically today's fix. Services move, dependencie
   <img src="screenshots/08-memory-relationship-graph.webp" alt="Operational memory relationship graph" width="49%">
 </p>
 
-The current memory-retrieval capture shows a PostgreSQL fallback with Hindsight status `connected_empty`; it is not provider-recall proof. The [demo video folder](https://drive.google.com/drive/folders/1JgUGUhlKWH_IPMMBmUkd9oloyrlZ7zwN?usp=sharing) and [Hindsight demo guide](docs/HINDSIGHT_DEMO.md) provide the demonstration material and the exact provider-backed Incident A → Incident B validation path.
+**Hindsight proof status:** the committed memory-retrieval screenshot shows a PostgreSQL fallback with Hindsight status `connected_empty`; it does not prove a non-empty provider recall. Do not interpret the Drive folder link as a direct video file: it currently opens a folder. A provider-backed Incident A → Incident B recording and a direct shareable video-file URL are still needed before claiming live Hindsight recall. See the [Hindsight demo guide](docs/HINDSIGHT_DEMO.md) for the evidence checklist.
 
 ## The six-step learning loop
 
@@ -74,19 +74,21 @@ The retain request includes `async: false`, the confirmed experience, stable `do
 
 See [Operational memory](docs/OPERATIONAL_MEMORY.md) for the full schema, state machine, correction/version history, Memory Critic, conflict handling and remediation-effectiveness review.
 
-## Try it in 60 seconds
+## Demo walkthrough
 
 **Hosted app:** [TraceLens on Railway](https://tracelens-frontend-production.up.railway.app)
 
-1. Register an account and create a dedicated synthetic organization/project.
-2. Open an incident from the Orders API E2E Lab scenario and inspect its evidence.
-3. Run the investigation; review the Lead, Blind Challenger and Falsification Challenger findings.
-4. Resolve the incident with an engineer-confirmed cause, remediation, outcome and lesson.
-5. In Memory Explorer, inspect the outcome's Hindsight retention state.
-6. Open a later related incident in the same project. Run a new investigation and inspect the recalled experience and its source.
-7. Review the deterministic verifier's verdict against the current architecture.
+The [demo recording folder](https://drive.google.com/drive/folders/1JgUGUhlKWH_IPMMBmUkd9oloyrlZ7zwN?usp=sharing) is intended to follow this same learning path. It is a Drive folder, not a direct video-file link.
 
-There are no shared judge credentials or pre-seeded public accounts in the repository. Use synthetic data only. A provider-backed memory demonstration requires a configured Hindsight account and a non-empty recall; the guide explains the checks to perform.
+1. Register an account and create a dedicated synthetic organization and project.
+2. Create a synthetic incident for a service/component in that project; a fresh account is not pre-seeded with the Orders API E2E Lab incident.
+3. Run the investigation and review the Lead, Blind Challenger and Falsification Challenger findings.
+4. Resolve the incident with an engineer-confirmed cause, remediation, outcome and lesson.
+5. Inspect the outcome's retention state in Memory Explorer.
+6. Create a second, related incident in the same project and run another investigation.
+7. Inspect the recalled experience and its source, then review the deterministic verifier's verdict against current architecture and evidence.
+
+There are no shared judge credentials or pre-seeded public accounts in the repository. Use synthetic data only. A provider-backed memory demonstration requires a configured Hindsight account, successful retention and a non-empty `hindsight_cloud` recall. PostgreSQL fallback is not provider recall.
 
 ## Architecture and implementation
 
@@ -105,6 +107,16 @@ TraceLens is implemented as a multi-tenant platform, not a single prompt wrapper
 | Quality and deployment | Pytest, Ruff, Vitest, TypeScript/Vite build, GitHub Actions, Docker and Railway |
 
 **Read the full technical design:** [Architecture](docs/ARCHITECTURE.md) · [Operational memory](docs/OPERATIONAL_MEMORY.md) · [Implementation/API reference](docs/REFERENCE.md).
+
+```mermaid
+flowchart LR
+  A[Incident + evidence] --> B[LangGraph investigation]
+  B <--> C[(Hindsight memory)]
+  B --> D[Deterministic verifier]
+  D <--> E[(PostgreSQL + architecture history)]
+  E --> F[Engineer review + confirmed outcome]
+  F --> C
+```
 
 ## Run locally
 
