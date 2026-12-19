@@ -90,6 +90,7 @@ from backend.schemas import (
     VerificationResponse,
 )
 from backend.security import current_user, hash_password, issue_token, verify_password
+from backend.services.analytics import project_analytics
 from backend.services.architecture import (
     REMOVED,
     ArchitectureScope,
@@ -869,6 +870,114 @@ def list_incidents(user: User = Depends(current_user), db: Session = Depends(get
     return list(db.scalars(select(Incident).where(Incident.organization_id == user.organization_id,
                                                    Incident.project_id.in_(visible_project_ids(db, user)))
                            .order_by(Incident.created_at.desc()).limit(100)))
+
+
+@router.get("/projects/{project_id}/analytics", tags=["analytics"])
+def project_analytics_endpoint(
+    project_id: UUID,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    service_id: UUID | None = None,
+    environment: str | None = Query(default=None, max_length=100),
+    region: str | None = Query(default=None, max_length=100),
+    classification: str = Query(default="production", pattern="^(production|synthetic|unverified|corroborated)$"),
+    user: User = Depends(current_user), db: Session = Depends(get_db),
+) -> dict:
+    require_project_role(db, user, project_id, "viewer")
+    upper = end or datetime.now(timezone.utc)
+    lower = start or upper - timedelta(hours=1)
+    try:
+        return project_analytics(
+            db, organization_id=user.organization_id, project_id=project_id,
+            start=lower, end=upper, service_id=service_id, environment=environment,
+            region=region, classification=classification,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/incidents/{incident_id}/workspace", tags=["incidents"])
+def incident_workspace(incident_id: UUID, user: User = Depends(current_user),
+                      db: Session = Depends(get_db)) -> dict:
+    incident = db.scalar(select(Incident).where(
+        Incident.id == incident_id, Incident.organization_id == user.organization_id,
+    ))
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    project_role(db, user, incident.project_id)
+    alerts = list(db.scalars(select(Alert).where(
+        Alert.organization_id == user.organization_id, Alert.project_id == incident.project_id,
+        Alert.incident_id == incident.id,
+    ).order_by(Alert.received_at).limit(200)))
+    evidence = list(db.scalars(select(EvidenceRecord).where(
+        EvidenceRecord.organization_id == user.organization_id,
+        EvidenceRecord.incident_id == incident.id,
+    ).order_by(EvidenceRecord.observed_at).limit(500)))
+    outcomes = list(db.scalars(select(IncidentOutcome).where(
+        IncidentOutcome.organization_id == user.organization_id,
+        IncidentOutcome.incident_id == incident.id,
+    ).limit(1)))
+    investigations = list(db.scalars(select(InvestigationRun).where(
+        InvestigationRun.organization_id == user.organization_id,
+        InvestigationRun.project_id == incident.project_id,
+        InvestigationRun.incident_id == incident.id,
+    ).order_by(InvestigationRun.created_at.desc()).limit(50)))
+    followups = list(db.scalars(select(FollowUp).where(
+        FollowUp.organization_id == user.organization_id, FollowUp.project_id == incident.project_id,
+        FollowUp.incident_id == incident.id,
+    ).order_by(FollowUp.created_at.desc()).limit(200)))
+    linked_component_ids = {item.component_id for item in alerts if item.component_id}
+    linked_component_ids.update(item.component_id for item in evidence if item.component_id)
+    linked_component_ids.update(item.component_id for item in outcomes if item.component_id)
+    components = list(db.scalars(select(Component).where(
+        Component.organization_id == user.organization_id,
+        Component.project_id == incident.project_id,
+        Component.id.in_(linked_component_ids),
+    ))) if linked_component_ids else []
+    architecture_events = list(db.scalars(select(ArchitectureEvent).where(
+        ArchitectureEvent.organization_id == user.organization_id,
+        ArchitectureEvent.project_id == incident.project_id,
+        ArchitectureEvent.component_id.in_(linked_component_ids),
+    ).order_by(ArchitectureEvent.valid_from.desc()).limit(200))) if linked_component_ids else []
+    timeline = [{"type": "incident_occurred", "at": incident.occurred_at.isoformat(),
+                 "source": "persisted_incident", "description": incident.title}]
+    timeline.extend({"type": "alert_received", "at": row.received_at.isoformat(),
+                     "source": row.provider, "description": row.title,
+                     "component_id": str(row.component_id)} for row in alerts)
+    timeline.extend({"type": "evidence_recorded", "at": row.observed_at.isoformat(),
+                     "source": row.provider, "description": row.evidence_type,
+                     "evidence_id": str(row.id), "authority": row.authority}
+                    for row in evidence)
+    timeline.extend({"type": "architecture_event", "at": row.valid_from.isoformat(),
+                     "source": "architecture_history", "description": row.event_kind,
+                     "event_id": str(row.id), "evidence_id": str(row.evidence_id)}
+                    for row in architecture_events)
+    timeline.extend({"type": "investigation_run", "at": row.created_at.isoformat(),
+                     "source": "saved_investigation", "description": row.status,
+                     "investigation_id": str(row.id)} for row in investigations)
+    timeline.extend({"type": "follow_up_created", "at": row.created_at.isoformat(),
+                     "source": "follow_up", "description": row.title,
+                     "follow_up_id": str(row.id)} for row in followups)
+    timeline.extend({"type": "confirmed_outcome", "at": row.confirmed_at.isoformat(),
+                     "source": "human_confirmed_postmortem", "description": row.remediation,
+                     "outcome_id": str(row.id)} for row in outcomes)
+    timeline.sort(key=lambda item: item["at"])
+    return {
+        "incident": IncidentResponse.model_validate(incident).model_dump(mode="json"),
+        "affected_services": [ComponentResponse.model_validate(row).model_dump(mode="json")
+                              for row in components],
+        "alerts": [AlertResponse.model_validate(row).model_dump(mode="json") for row in alerts],
+        "evidence": [EvidenceResponse.model_validate(row).model_dump(mode="json") for row in evidence],
+        "architecture_events": [ArchitectureEventResponse.model_validate(row).model_dump(mode="json")
+                                 for row in architecture_events],
+        "investigations": [InvestigationResponse.model_validate(row).model_dump(mode="json")
+                           for row in investigations],
+        "follow_ups": [FollowUpResponse.model_validate(row).model_dump(mode="json") for row in followups],
+        "outcomes": [IncidentOutcomeResponse.model_validate(row).model_dump(mode="json") for row in outcomes],
+        "timeline": timeline,
+    }
 
 
 def _retain_outcome(db: Session, record: IncidentOutcome) -> None:
