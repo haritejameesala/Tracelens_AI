@@ -40,7 +40,7 @@ def update_optional_provider_credentials() -> None:
         "GROQ_API_KEY": os.environ.get("GROQ_API_KEY", ""),
         "GROQ_BASE_URL": os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
         "HINDSIGHT_API_KEY": os.environ.get("HINDSIGHT_API_KEY", ""),
-        "HINDSIGHT_BASE_URL": os.environ.get("HINDSIGHT_BASE_URL", "https://api.hindsight.ai"),
+        "HINDSIGHT_BASE_URL": os.environ.get("HINDSIGHT_BASE_URL", "https://api.hindsight.vectorize.io"),
     })
     env_file.write_text("".join(f"{key}={value}\n" for key, value in existing.items()), encoding="utf-8")
     env_file.chmod(0o600)
@@ -106,7 +106,7 @@ def setup() -> None:
         "GROQ_API_KEY": os.environ.get("GROQ_API_KEY", ""),
         "GROQ_BASE_URL": os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
         "HINDSIGHT_API_KEY": os.environ.get("HINDSIGHT_API_KEY", ""),
-        "HINDSIGHT_BASE_URL": os.environ.get("HINDSIGHT_BASE_URL", "https://api.hindsight.ai"),
+        "HINDSIGHT_BASE_URL": os.environ.get("HINDSIGHT_BASE_URL", "https://api.hindsight.vectorize.io"),
         "TRACE_LENS_ORGANIZATION_ID": organization["id"],
         "TRACE_LENS_PROJECT_ID": project["id"],
         "TRACE_LENS_COMPONENT_ID": component["id"],
