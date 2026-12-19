@@ -32,17 +32,19 @@ But yesterday's fix is not automatically today's fix. Services move, dependencie
 ## See the product
 
 <p align="center">
-  <img src="screenshots/05-incident-resolution.webp" alt="Engineer confirms incident root cause, remediation, outcome and lessons" width="49%">
-  <img src="screenshots/02-deterministic-verification.webp" alt="Deterministic remediation verification" width="49%">
+  <img src="screenshots/02-deterministic-verification.webp" alt="Deterministic remediation verifier returns a CONTRADICTED verdict with violated assumptions" width="80%">
 </p>
-<p align="center"><sub>Incident learning and evidence-backed remediation verification. Screenshots use synthetic E2E Lab records.</sub></p>
+<p align="center"><sub>Evidence-backed deterministic verification: a historical remediation is challenged against current system facts.</sub></p>
 
 <p align="center">
-  <img src="screenshots/03-architecture-history.webp" alt="Temporal service architecture history" width="49%">
-  <img src="screenshots/08-memory-relationship-graph.webp" alt="Operational memory relationship graph" width="49%">
+  <img src="screenshots/03-architecture-history.webp" alt="Temporal architecture history showing the Orders API and its dependencies, including PgBouncer" width="80%">
 </p>
+<p align="center"><sub>Temporal architecture history records service dependencies such as the Orders API and PgBouncer.</sub></p>
 
-**Memory retrieval:** the screenshot below shows the PostgreSQL fallback path; the [demo guide](docs/HINDSIGHT_DEMO.md) explains how provider-backed Hindsight retain and recall are verified.
+<p align="center">
+  <img src="screenshots/08-memory-relationship-graph.webp" alt="Operational memory relationship graph connecting incident context, remediation and lessons learned" width="80%">
+</p>
+<p align="center"><sub>Memory relationships connect incident context, remediation and lessons learned. Screenshots use synthetic E2E Lab records.</sub></p>
 
 ## The six-step learning loop
 
