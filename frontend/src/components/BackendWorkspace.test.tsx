@@ -41,6 +41,7 @@ describe('authenticated TraceLens workflow', () => {
 
     render(<BackendWorkspace />)
     await screen.findByText('Commerce SRE')
+    expect(await screen.findByText('API connected')).toBeTruthy()
     await act(async () => { await followupListLoaded })
     fireEvent.click(screen.getByRole('button', { name: 'Follow-ups' }))
     fireEvent.change(screen.getAllByRole('combobox').find(select =>
@@ -53,6 +54,16 @@ describe('authenticated TraceLens workflow', () => {
     expect(screen.getByText('Review connection capacity')).toBeTruthy()
   })
 
+  it('reports backend unavailability instead of showing a false connected state', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response({ detail: 'database unavailable' }, 503)))
+    sessionStorage.setItem('tracelens.session.v1', JSON.stringify({
+      token: 'session-token', organizationSlug: 'commerce-sre', email: 'sre@example.com',
+    }))
+    render(<BackendWorkspace />)
+    expect(await screen.findByText('API unavailable')).toBeTruthy()
+    expect(screen.queryByText('API connected')).toBeNull()
+  })
+
   it('loads tenant data, navigates pages, and renders deterministic investigation results from the API', async () => {
     const report = { summary: 'The current service architecture contradicts the historical direct connection assumption.', ai_status: 'evidence_only', memory_status: 'local_only', memory: [{ id: 'memory-1', incident_id: 'historic-incident', source: 'postgresql_fallback', text: 'Historical remediation: bounded direct PostgreSQL pool.', provenance: { outcome_id: 'outcome-1', incident_id: 'historic-incident' } }], hypotheses: [{ title: 'Connection mode changed', rationale: 'PgBouncer is now in the request path.', evidence_ids: ['evidence-1'] }], recommended_checks: ['Inspect pooler transaction settings.'], remediations: [], verification: [{ verification_id: 'verify-1', remediation_id: 'remediation-1', verdict: 'CONTRADICTED', explanation: { decision_reason: 'fresh_authoritative_violation', evaluated_preconditions: [{ key: 'direct PostgreSQL connectivity', state: 'violated', reason: 'current architecture uses PgBouncer', evidence_refs: ['evidence-1'], architecture_event_refs: ['event-1'] }] } }], timeline: [], arbitration: { outcome: 'abstain_human_triage', human_triage_required: true }, blind_challenger: { status: 'unavailable', alternative_hypothesis: null }, falsification_challenger: { status: 'unavailable' }, provenance: { evidence_ids: ['evidence-1'], architecture_event_ids: ['event-1'], component_id: service.id, environment: 'production', region: 'us-east-1' } }
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -61,8 +72,11 @@ describe('authenticated TraceLens workflow', () => {
       if (url.pathname.endsWith('/auth/me')) return response({ id: 'user-1', organization_id: 'org-1', email: 'sre@example.com', role: 'admin' })
       if (url.pathname.endsWith('/organizations/me')) return response({ id: 'org-1', name: 'Commerce SRE', slug: 'commerce-sre' })
       if (url.pathname.endsWith('/projects')) return response([project])
+      if (url.pathname.endsWith('/analytics')) return response({ scope: { project_id: project.id, start: '2026-12-16T11:00:00Z', end: '2026-12-16T12:00:00Z', interval_seconds: 60, service_id: null, environment: null, region: null }, classification: 'production', authority: 'authoritative', completeness: 'complete', freshness: '2026-12-16T12:00:00Z', summary: { services: 1, traces: 2, metric_points: 0, logs: 0, error_rate: 0.5, span_p50_ms: 8, span_p95_ms: 12, span_p99_ms: 14, active_incidents: 1, resolved_incidents: 0 }, series: [{ at: '2026-12-16T12:00:00Z', trace_spans: 2, trace_errors: 1, error_rate: 0.5, span_p50_ms: 8, span_p95_ms: 12, span_p99_ms: 14, logs: 0, incidents: 1, metrics: {} }], services: [{ component_id: service.id, name: service.name, service_name: service.external_id, kind: service.kind, environment: service.environment, region: service.region, traces: 2, metric_points: 0, logs: 0, errors: 1, error_rate: 0.5, span_p95_ms: 12, active_incidents: 1, latest_observed_at: '2026-12-16T12:00:00Z', health: 'degraded', health_basis: 'explicit error status' }], incidents: [incident], logs_by_severity: {}, available_environments: ['production'], available_regions: ['us-east-1'] })
       if (url.pathname.endsWith('/components')) return response([service])
       if (url.pathname.endsWith('/incidents')) return response([incident])
+      if (url.pathname.endsWith('/remediations/search')) return response([{ id: 'remediation-1', title: 'Use a bounded pool', strategy: 'Set a finite connection limit and queue timeout.' }])
+      if (url.pathname.endsWith('/verification') && init?.method === 'POST') return response({ verdict: 'INSUFFICIENT_EVIDENCE', explanation: { decision_reason: 'required_current_evidence_missing', evaluated_preconditions: [], valid_time: '2026-12-16T12:00:00Z', known_at: '2026-12-16T12:00:00Z', policy_version: 'test-policy' } })
       if (url.pathname.endsWith('/evidence') || url.pathname.endsWith('/outcomes') || url.pathname.endsWith('/alerts') || url.pathname.endsWith('/follow-ups')) return response([])
       if (url.pathname.endsWith('/telemetry/services')) return response({ project_id: project.id,
         status: 'connected_with_data', services: [{ component_id: service.id, project_id: project.id,
@@ -123,19 +137,28 @@ describe('authenticated TraceLens workflow', () => {
     const call = fetchMock.mock.calls.find(([input]) => String(input).includes('/investigation-jobs'))
     expect(call?.[1]?.method).toBe('POST')
     expect(new Headers(call?.[1]?.headers).get('Authorization')).toBe('Bearer session-token')
-    fireEvent.click(screen.getByRole('button', { name: 'Experience memory' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Memory retrieval' }))
     expect(screen.getByRole('heading', { level: 1, name: 'Experience memory' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Architecture' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Architecture history' }))
     expect(screen.getByRole('heading', { level: 1, name: 'Architecture' })).toBeTruthy()
-    for (const page of [
-      'Overview', 'Incidents', 'Alerts', 'Follow-ups', 'Services', 'Architecture',
-      'Evidence', 'Telemetry', 'Investigations', 'Experience memory', 'Post-mortems',
-      'Reports', 'Team & settings',
-    ]) {
-      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${page}`) }))
+    const navigation = [
+      ['Overview', 'Overview'], ['Project settings', 'Projects'], ['Incidents', 'Incidents'],
+      ['Alerts', 'Alerts'], ['Follow-ups', 'Follow-ups'], ['Service map', 'Services'],
+      ['Architecture history', 'Architecture'], ['Evidence', 'Evidence'], ['Observability', 'Telemetry'],
+      ['Investigations', 'Investigations'], ['Verification', 'Verification'],
+      ['Memory Explorer', 'Memory Explorer'], ['Memory retrieval', 'Experience memory'],
+      ['Post-mortems', 'Post-mortems'], ['Analytics', 'Analytics'],
+      ['Organization settings', 'Team & settings'],
+    ] as const
+    for (const [label, page] of navigation) {
+      fireEvent.click(screen.getByRole('button', { name: label }))
       expect(screen.getByRole('heading', { level: 1, name: page })).toBeTruthy()
     }
-    fireEvent.click(screen.getByRole('button', { name: 'Telemetry' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Verification' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Find historical remediations' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Run deterministic verification' }))
+    expect(await screen.findByText('INSUFFICIENT EVIDENCE')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Observability' }))
     await screen.findByText(/Discovered svc:orders-api/)
     fireEvent.click(screen.getByRole('button', { name: 'Query telemetry sources' }))
     expect((await screen.findAllByText('Insufficient project scope')).length).toBeGreaterThan(0)
@@ -179,7 +202,7 @@ describe('authenticated TraceLens workflow', () => {
     }))
 
     render(<BackendWorkspace />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Project settings' }))
     fireEvent.change(screen.getByLabelText('Search projects'), { target: { value: 'pay' } })
     fireEvent.click(screen.getByRole('button', { name: /Payments, payments, project_admin/ }))
     expect(await screen.findByText('Project ID')).toBeTruthy()
@@ -228,7 +251,7 @@ describe('authenticated TraceLens workflow', () => {
     }))
 
     render(<BackendWorkspace />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Team & settings' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Organization settings' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Team' }))
     expect(await screen.findByText('Organization role: admin')).toBeTruthy()
     fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }))

@@ -280,7 +280,7 @@ body:has(.tl-shell) {
 .tl-analytics-filters label,.tl-analytics-service-filters label,.tl-incident-filters label {
   display:grid; gap:5px; color:var(--tl-muted,#667064); font-size:12px; min-width:130px;
 }
-.tl-analytics-filters select,.tl-analytics-service-filters select,.tl-analytics-service-filters input,.tl-incident-filters select,.tl-incident-filters input {
+.tl-analytics-filters select,.tl-analytics-filters input,.tl-analytics-service-filters select,.tl-analytics-service-filters input,.tl-incident-filters select,.tl-incident-filters input {
   min-height:38px; padding:8px 10px; border:1px solid var(--tl-border); border-radius:8px; background:white; color:var(--tl-text);
 }
 .tl-analytics-provenance { display:flex; align-items:center; gap:9px; flex-wrap:wrap; padding:10px 12px; border:1px solid #dce6d6; border-radius:10px; background:#f6faf4; color:#43523b; font-size:12px; margin:12px 0; }

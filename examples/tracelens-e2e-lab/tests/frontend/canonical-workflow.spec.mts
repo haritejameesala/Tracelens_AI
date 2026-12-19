@@ -22,7 +22,7 @@ test('engineer investigates and resolves an architecture-changed incident', asyn
     await page.getByRole('button', { name: 'Create incident' }).click()
     await expect(page.getByRole('heading', { name: 'Browser verified pooler regression' })).toBeVisible()
   }
-  await page.getByLabel('Impacted service').selectOption({ label: 'orders-api · production' })
+  await page.getByLabel('Service for investigation').selectOption({ label: 'orders-api · production' })
 
   await page.getByPlaceholder('Source / provider label').fill('Engineer observation')
   await page.getByPlaceholder('Runbook, ticket, log reference').fill('ticket://browser-demo/1')
@@ -40,12 +40,14 @@ test('engineer investigates and resolves an architecture-changed incident', asyn
   await expect(page.getByText(/architecture_event_refs/).first()).toBeVisible()
   await expect(page.getByText(/evidence_refs/).first()).toBeVisible()
 
-  await page.getByLabel('Impacted service').selectOption({ label: 'legacy-worker · production' })
-  await page.getByRole('button', { name: 'Retrieve historical remediations' }).click()
+  await page.getByRole('button', { name: 'Verification' }).click()
+  await page.getByLabel('Verification service').selectOption({ label: 'legacy-worker · production' })
+  await page.getByRole('button', { name: 'Find historical remediations' }).click()
   await expect(page.getByText('Bound PostgreSQL client connection pool')).toBeVisible()
-  await page.getByRole('button', { name: 'Verify against current architecture' }).click()
+  await page.getByRole('button', { name: 'Run deterministic verification' }).click()
   await expect(page.getByText('APPLICABLE').first()).toBeVisible()
 
+  await page.getByRole('button', { name: 'Incidents' }).click()
   await page.getByPlaceholder('Confirmed root cause').fill('Historical pool sizing assumed direct PostgreSQL connections; current service uses PgBouncer transaction pooling.')
   await page.getByPlaceholder('Remediation performed').fill('Reviewed pooler transaction mode and set a bounded application-side pool.')
   await page.getByPlaceholder('Observed result').fill('Connection pressure returned to the expected range.')
@@ -54,6 +56,6 @@ test('engineer investigates and resolves an architecture-changed incident', asyn
   await expect(page.getByRole('button', { name: /Browser verified pooler regression resolved/ }).first()).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: 'Post-mortems' }).click()
   await expect(page.getByText(/Historical pool sizing assumed direct PostgreSQL/).first()).toBeVisible()
-  await page.getByRole('button', { name: 'Experience memory' }).click()
+  await page.getByRole('button', { name: 'Memory retrieval' }).click()
   await expect(page.getByText(/confirmed incident outcomes/i)).toBeVisible()
 })

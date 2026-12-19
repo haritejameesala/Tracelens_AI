@@ -62,8 +62,8 @@ function StatCard({label,value,detail,icon:Icon}:{label:string;value:string;deta
   return <article className="tl-analytics-stat"><span><Icon size={16}/></span><small>{label}</small><b>{value}</b><p>{detail}</p></article>
 }
 
-export function SreAnalyticsDashboard({project,token,components,onOpenService,onOpenIncident}:{project:Project;token:string;
-  components:ComponentRecord[];onOpenService:(id:string)=>void;onOpenIncident:(id:string)=>void}) {
+export function SreAnalyticsDashboard({project,token,components,onOpenService,onOpenIncident,compact=false,onOpenAnalytics}:{project:Project;token:string;
+  components:ComponentRecord[];onOpenService:(id:string)=>void;onOpenIncident:(id:string)=>void;compact?:boolean;onOpenAnalytics?:()=>void}) {
   const [filters,setFilters]=useState<Filters>(()=>readFilters(project.id))
   const [data,setData]=useState<Analytics|null>(null)
   const [loading,setLoading]=useState(true)
@@ -103,17 +103,35 @@ export function SreAnalyticsDashboard({project,token,components,onOpenService,on
   const update=(key:keyof Filters,value:string)=>setFilters(current=>({...current,[key]:value}))
 
   return <>
-    <div className="tl-section-intro"><div><h2>Project observability</h2><p>Analytics are computed from persisted, project-scoped OTLP evidence and incident records. No external provider samples are promoted into this dashboard.</p></div></div>
-    <section className="tl-analytics-filters" aria-label="Dashboard filters">
+    {!compact&&<div className="tl-section-intro"><div><h2>Project observability</h2><p>Analytics are computed from persisted, project-scoped OTLP evidence and incident records. No external provider samples are promoted into this dashboard.</p></div></div>}
+    {compact&&<div className="tl-overview-analytics-head"><div><span className="eyebrow">PROJECT HEALTH · {ranges.find(item=>item.key===filters.range)?.label.toUpperCase()}</span><p>Only persisted, project-scoped telemetry is shown. Missing signals remain unavailable.</p></div><button className="tl-link" onClick={onOpenAnalytics}>Explore analytics →</button></div>}
+    {compact&&<label className="tl-overview-range">Time window<select aria-label="Overview time range" value={filters.range} onChange={event=>update('range',event.target.value)}>{ranges.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}</select></label>}
+    {!compact&&<section className="tl-analytics-filters" aria-label="Dashboard filters">
       <label>Time range<select aria-label="Analytics time range" value={filters.range} onChange={event=>update('range',event.target.value)}>{ranges.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
       <label>Service<select aria-label="Analytics service" value={filters.serviceId} onChange={event=>{const service=services.find(item=>item.id===event.target.value);setFilters(current=>({...current,serviceId:event.target.value,environment:service?.environment??'',region:service?.region??''}))}}><option value="">All services</option>{services.map(item=><option key={item.id} value={item.id}>{item.name} · {item.environment}</option>)}</select></label>
       <label>Environment<select aria-label="Analytics environment" value={filters.environment} onChange={event=>setFilters(current=>({...current,environment:event.target.value,serviceId:''}))}><option value="">All environments</option>{(data?.available_environments??[]).map(value=><option key={value}>{value}</option>)}</select></label>
       <label>Region<select aria-label="Analytics region" value={filters.region} onChange={event=>setFilters(current=>({...current,region:event.target.value,serviceId:''}))}><option value="">All regions</option>{(data?.available_regions??[]).map(value=><option key={value}>{value}</option>)}</select></label>
       <label>Data classification<select aria-label="Analytics data classification" value={filters.classification} onChange={event=>update('classification',event.target.value)}><option value="production">Production-authoritative</option><option value="synthetic">Synthetic laboratory</option><option value="unverified">Unverified</option><option value="corroborated">Corroborated</option></select></label>
-    </section>
+    </section>}
     {loading&&<section className="tl-analytics-skeleton" role="status" aria-busy="true">Loading project analytics for {ranges.find(item=>item.key===filters.range)?.label}…</section>}
     {error&&<section className="tl-card tl-error" role="alert">Analytics unavailable: {error}</section>}
-    {currentData&&!loading&&<>
+    {currentData&&!loading&&compact&&<>
+      <div className="tl-analytics-provenance"><ShieldCheck size={15}/><span>{currentData.classification.replaceAll('_',' ')} · {currentData.authority.replaceAll('_',' ')} · latest matching record {currentData.freshness?new Date(currentData.freshness).toLocaleString():'not available'}</span></div>
+      <div className="tl-analytics-stats tl-overview-kpis">
+        <StatCard label="Service health" value={currentData.summary.services?`${health.healthy} healthy · ${health.degraded+health.critical} impaired`:'Not measured'} detail={`${health.unknown} unknown · ${currentData.classification}`} icon={Boxes}/>
+        <StatCard label="Active incidents" value={String(currentData.summary.active_incidents)} detail="Persisted incidents in the selected time window" icon={AlertTriangle}/>
+        <StatCard label="Trace error ratio" value={numberLabel(currentData.summary.error_rate===null?null:currentData.summary.error_rate*100,'%')} detail={`Explicit OTLP error status${currentData.summary.error_rate_sampled?' · sampled':''}`} icon={Activity}/>
+        <StatCard label="Span P95 latency" value={numberLabel(currentData.summary.span_p95_ms,' ms')} detail={`Observed spans${currentData.summary.latency_percentiles_sampled?' · sampled':''}`} icon={Clock3}/>
+        <StatCard label="Request throughput" value="Unavailable" detail="No common authoritative request counter is configured" icon={Activity}/>
+        <StatCard label="Telemetry freshness" value={currentData.freshness?new Date(currentData.freshness).toLocaleTimeString():'Not measured'} detail={`${currentData.summary.traces} spans · ${currentData.summary.metric_points} metrics · ${currentData.summary.logs} logs`} icon={ShieldCheck}/>
+      </div>
+      <div className="tl-overview-lower">
+        <section className="tl-card"><h3>Reliability trend · {currentData.classification}</h3><p className="tl-muted">Only explicit span errors and recorded durations are plotted.</p><div className="tl-overview-trends"><div><b>Error ratio</b><LineChart title="Trace error ratio" points={currentData.series} readValue={point=>point.error_rate===null?null:point.error_rate*100} unit="%"/></div><div><b>P95 span latency</b><LineChart title="Span P95 latency" points={currentData.series} readValue={point=>point.span_p95_ms} unit="ms"/></div></div></section>
+        <section className="tl-card"><div className="tl-card-head"><h3>Recent incidents</h3><small>{currentData.incidents.length} in range</small></div>{currentData.incidents.slice(0,4).map(item=><button className="tl-analytics-rank" key={item.id} onClick={()=>onOpenIncident(item.id)}><span><b>{item.title}</b><small>{item.status} · {new Date(item.occurred_at).toLocaleString()}</small></span><span>Open →</span></button>)}{!currentData.incidents.length&&<p className="tl-analytics-chart-empty">No persisted incidents in this window.</p>}</section>
+      </div>
+      <section className="tl-card"><div className="tl-card-head"><h3>Affected services</h3><small>Health from explicit span status · {currentData.classification}</small></div>{availableServices.slice(0,5).map(item=><button className="tl-analytics-service" key={item.component_id} onClick={()=>onOpenService(item.component_id)}><span><b>{item.name}</b><small>{item.environment}{item.region?` · ${item.region}`:''}</small></span><span className={`tl-health-state ${item.health}`}>{item.health.replaceAll('_',' ')}</span><span>{item.traces} spans</span></button>)}{!availableServices.length&&<p className="tl-analytics-chart-empty">No services match this scope. No missing signal is treated as zero health.</p>}</section>
+    </>}
+    {currentData&&!loading&&!compact&&<>
       <div className="tl-analytics-provenance"><ShieldCheck size={15}/><span>{currentData.classification.replaceAll('_',' ')} · {currentData.authority.replaceAll('_',' ')} · {currentData.completeness==='bounded'?'bounded result':'complete query'} · latest matching record {currentData.freshness?new Date(currentData.freshness).toLocaleString():'not available'}</span><small>{new Date(currentData.scope.start).toLocaleString()} – {new Date(currentData.scope.end).toLocaleString()}</small></div>
       {currentData.completeness==='bounded'&&<p className="tl-analytics-warning" role="status">Bounded result: {(currentData.bounded_reasons??[]).join('; ')||'one or more result limits applied'}. SQL signal counts cover the selected component scope{currentData.aggregate_counts_scope_limited?' (component inventory is capped)':''}; {currentData.derived_metrics_sampled?'error ratios, percentiles, severity breakdowns and chart samples are sample-derived.':'derived telemetry metrics are not capped.'}{currentData.incidents_sampled?' Incident list and timeline are capped; incident KPIs count the full eligible filtered set.':''}</p>}
       <div className="tl-analytics-stats">
