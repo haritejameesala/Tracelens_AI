@@ -1,7 +1,7 @@
 # TraceLens
 
 <p align="center">
-  <strong>Evidence-first SRE incident response with persistent operational memory and deterministic remediation verification.</strong>
+  <strong>SRE incident response that remembers what worked — and verifies whether it still applies today.</strong>
 </p>
 
 <p align="center">
@@ -20,6 +20,12 @@
   <img src="https://img.shields.io/badge/LangGraph-orchestration-1C3C3C" alt="LangGraph">
   <a href="https://hindsight.vectorize.io/"><img src="https://img.shields.io/badge/Memory-Hindsight-7C3AED" alt="Hindsight"></a>
 </p>
+
+<p align="center">
+  <img src="screenshots/tracelens-hindsight-architecture.webp" alt="TraceLens architecture: operational signals flow through the API and PostgreSQL into LangGraph investigation, with Hindsight retaining confirmed experience and recalling it for future incidents" width="680">
+</p>
+
+<p align="center"><sub>Operational signals → scoped API and durable records → LangGraph investigation → Hindsight retention and recall → engineer review.</sub></p>
 
 TraceLens is a multi-tenant incident response and operational learning platform for SRE and platform engineering teams. It brings together telemetry ingestion, incident and evidence management, service architecture history, AI-assisted investigation, persistent incident outcomes, and deterministic remediation verification.
 
@@ -224,42 +230,7 @@ An applicability verdict is not a guarantee that a remediation will resolve an i
 
 ## System architecture
 
-The following diagram describes the current repository implementation. It is a documentation view only; the architecture and runtime code are unchanged by this README.
-
-```mermaid
-flowchart TB
-  subgraph Inputs[Operational inputs]
-    OTLP[Project-scoped OTLP traces, metrics and logs]
-    AlertIn[Alert ingestion]
-    ArchIn[Service and architecture events]
-  end
-
-  subgraph App[TraceLens application]
-    Web[React and TypeScript workspace]
-    API[FastAPI API and authorization]
-    DB[(PostgreSQL)]
-    Worker[PostgreSQL-backed worker]
-    Graph[LangGraph investigation]
-    Verify[Deterministic verifier]
-  end
-
-  subgraph Memory[Experience memory provider]
-    Hindsight[Hindsight bank]
-  end
-
-  OTLP --> API
-  AlertIn --> API
-  ArchIn --> API
-  Web <--> API
-  API <--> DB
-  API --> Worker
-  Worker --> Graph
-  Graph <--> DB
-  Graph <--> Hindsight
-  Graph --> Verify
-  Verify --> DB
-  Graph --> DB
-```
+The diagram above is the repository architecture view. It highlights the Hindsight lifecycle as a first-class part of the product: engineer-confirmed outcomes are durably recorded in PostgreSQL, retained in an organization/project-scoped Hindsight bank, and recalled as historical context for later investigations. The LangGraph workflow then evaluates the current incident independently, while the deterministic verifier checks remediation assumptions against current evidence and temporal architecture. Hindsight does not replace PostgreSQL, and recalled memories do not authorize production changes.
 
 PostgreSQL stores application records and durable job/outbox state. Hindsight is an external memory provider, not a replacement for the relational database. The API and worker are separate processes and use the same database configuration.
 
