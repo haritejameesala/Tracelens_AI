@@ -266,6 +266,92 @@ body:has(.tl-shell) {
   font-size: 12px;
 }
 
+.tl-access-tabs {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  margin: 14px 0;
+  padding-bottom: 4px;
+}
+
+.tl-access-tabs button {
+  flex: 0 0 auto;
+  padding: 9px 12px;
+  border: 1px solid var(--tl-border);
+  border-radius: 9px;
+  background: white;
+  color: var(--tl-text);
+  cursor: pointer;
+}
+
+.tl-access-tabs button.active {
+  border-color: var(--tl-accent);
+  background: #f2f7ee;
+  font-weight: 700;
+}
+
+.tl-access-row,
+.tl-secret-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--tl-border);
+}
+
+.tl-access-row > div:first-child {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.tl-access-row small {
+  color: #667064;
+  overflow-wrap: anywhere;
+}
+
+.tl-access-actions {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tl-access-actions label {
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.tl-access-actions select,
+.tl-secret-row input {
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid #d8ded2;
+  border-radius: 8px;
+  background: white;
+  color: var(--tl-text);
+}
+
+.tl-danger {
+  min-height: 38px;
+  padding: 8px 11px;
+  border: 1px solid #e4b8b5;
+  border-radius: 8px;
+  background: #fff8f7;
+  color: #963b34;
+  cursor: pointer;
+}
+
+.tl-secret-row input { flex: 1; min-width: 0; font-family: monospace; }
+
+@media (max-width: 640px) {
+  .tl-access-row,
+  .tl-secret-row { align-items: stretch; flex-direction: column; }
+  .tl-access-actions { align-items: stretch; }
+}
+
 .tl-form-grid textarea {
   min-height: 92px;
   resize: vertical;
