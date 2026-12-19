@@ -78,7 +78,7 @@ See [Operational memory](docs/OPERATIONAL_MEMORY.md) for the full schema, state 
 
 **Hosted app:** [TraceLens on Railway](https://tracelens-frontend-production.up.railway.app)
 
-The [demo resources](https://drive.google.com/drive/folders/1JgUGUhlKWH_IPMMBmUkd9olrlZ7zwN?usp=sharing) include supporting material for the same learning path. Judges can follow the sequence below or use the hosted walkthrough resources.
+The [demo resources](https://drive.google.com/drive/folders/1JgUGUhlKWH_IPMMBmUkd9oloyrlZ7zwN?usp=sharing) include supporting material for the same learning path. Judges can follow the sequence below or use the hosted walkthrough resources.
 
 1. Register an account and create a dedicated synthetic organization and project.
 2. Create a synthetic incident for a service/component in that project; a fresh account is not pre-seeded with the Orders API E2E Lab incident.
