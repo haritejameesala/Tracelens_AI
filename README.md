@@ -29,23 +29,23 @@ Hindsight is a first-class part of TraceLens's learning architecture and the cor
 
 ## Product screenshots
 
-The following captures are from the authenticated TraceLens E2E Lab workspace. They show the product UI and synthetic demo records, not production customer data.
+The following captures are from the authenticated TraceLens E2E Lab workspace. They show the product UI and synthetic demo records, not production customer data. Image assets are kept in the repository-level `screenshots/` directory so the same paths can be reused in the README and demo documentation.
 
 | Workspace | Screenshot |
 |---|---|
-| Incidents and resolution workflow | ![Incident resolution workspace](docs/assets/demo/05-incident-resolution.jpg) |
-| Alert ingestion and active alerts | ![Alerts workspace](docs/assets/demo/04-alerts.jpg) |
-| Temporal service architecture | ![Architecture history workspace](docs/assets/demo/03-architecture-history.jpg) |
-| Deterministic remediation verification | ![Deterministic verification workspace](docs/assets/demo/02-deterministic-verification.jpg) |
-| Experience memory and recall UI | ![Memory retrieval workspace](docs/assets/demo/01-memory-retrieval-local-fallback.jpg) |
+| Incidents and resolution workflow | ![Incident resolution workspace](screenshots/05-incident-resolution.webp) |
+| Alert ingestion and active alerts | ![Alerts workspace](screenshots/04-alerts.webp) |
+| Temporal service architecture | ![Architecture history workspace](screenshots/03-architecture-history.webp) |
+| Deterministic remediation verification | ![Deterministic verification workspace](screenshots/02-deterministic-verification.webp) |
+| Experience memory and recall UI | ![Memory retrieval workspace](screenshots/01-memory-retrieval.webp) |
 
 The memory retrieval capture shows a **local PostgreSQL fallback result** while the Hindsight status is `connected_empty`. It demonstrates the UI's fallback and status transparency; it is **not** evidence of a successful Hindsight provider recall. The two graph captures below are supporting visualisations of evidence and memory relationships, not standalone proof of provider-backed retrieval.
 
-![Evidence relationship visualisation](docs/assets/demo/06-evidence-graph.jpg)
+![Evidence relationship visualisation](screenshots/07-evidence-relationship-graph.webp)
 
 *Evidence relationship visualisation from the demo dataset.*
 
-![Memory relationship visualisation](docs/assets/demo/07-memory-graph.jpg)
+![Memory relationship visualisation](screenshots/08-memory-relationship-graph.webp)
 
 *Memory relationship visualisation from the demo dataset.*
 
