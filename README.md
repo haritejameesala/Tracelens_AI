@@ -11,6 +11,7 @@ Hindsight is a first-class part of TraceLens's learning architecture and the cor
 <p align="center">
   <a href="https://tracelens-frontend-production.up.railway.app"><strong>Live Demo</strong></a> ·
   <a href="https://tracelensai-production.up.railway.app/docs"><strong>API Docs</strong></a> ·
+  <a href="docs/DEMO_WALKTHROUGH.md"><strong>Visual Demo Walkthrough</strong></a> ·
   <a href="https://github.com/haritejameesala/Tracelens_AI"><strong>Source Code</strong></a>
 </p>
 
