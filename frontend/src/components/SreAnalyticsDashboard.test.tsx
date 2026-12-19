@@ -6,7 +6,7 @@ const project = { id: 'p-1', organization_id: 'o-1', name: 'Payments', slug: 'pa
 const component = { id: 'c-1', project_id: project.id, external_id: 'orders-api', name: 'Orders API',
   kind: 'service', environment: 'development', region: null }
 const analytics = {
-  scope: { start: '2026-12-19T11:00:00Z', end: '2026-12-19T12:00:00Z', interval_seconds: 60,
+  scope: { project_id: project.id, start: '2026-12-19T11:00:00Z', end: '2026-12-19T12:00:00Z', interval_seconds: 60,
     service_id: null, environment: null, region: null },
   classification: 'production', authority: 'authoritative', completeness: 'complete',
   freshness: '2026-12-19T11:59:00Z',
@@ -58,5 +58,22 @@ describe('SRE analytics dashboard', () => {
     vi.stubGlobal('fetch', vi.fn(async () => response({ detail: 'query unavailable' }, 503)))
     render(<SreAnalyticsDashboard {...props}/>)
     expect((await screen.findByRole('alert')).textContent).toContain('Analytics unavailable')
+  })
+
+  it('does not render previous-project analytics while the next project request is pending', async () => {
+    let resolveNext: ((value: Response) => void) | undefined
+    const fetchMock = vi.fn((_input: RequestInfo | URL) => fetchMock.mock.calls.length === 1
+      ? Promise.resolve(response(analytics))
+      : new Promise<Response>(resolve => { resolveNext = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+    const props = { token: 'token', components: [component], onOpenService: vi.fn(), onOpenIncident: vi.fn() }
+    const view = render(<SreAnalyticsDashboard {...props} project={project}/>)
+    expect(await screen.findByText(/production · authoritative/)).toBeTruthy()
+    const nextProject = { ...project, id: 'p-2', name: 'Other project' }
+    view.rerender(<SreAnalyticsDashboard {...props} project={nextProject}/>)
+    expect(screen.getByRole('status').textContent).toContain('Loading project analytics')
+    expect(screen.queryByText(/Persisted trace spans/)).toBeNull()
+    resolveNext?.(response({ ...analytics, scope: { ...analytics.scope, project_id: 'p-2' } }))
+    await waitFor(() => expect(screen.getByText(/production · authoritative/)).toBeTruthy())
   })
 })

@@ -11,13 +11,17 @@ type Point = { at: string; trace_spans: number; trace_errors: number; error_rate
 type ServiceAnalytics = { component_id: string; name: string; service_name: string; kind: string;
   environment: string; region: string | null; traces: number; metric_points: number; logs: number;
   errors?: number; error_rate?: number | null; span_p95_ms?: number | null;
+  sampled_traces?: number; sampled_error_ratio?: boolean; sampled_latency_percentiles?: boolean;
+  errors_sampled?: boolean; trace_counts_sampled?: boolean;
   active_incidents: number; latest_observed_at: string | null; health: 'healthy'|'degraded'|'critical'|'unknown'; health_basis: string }
-type Analytics = { scope: { start: string; end: string; interval_seconds: number; service_id: string|null;
+type Analytics = { scope: { project_id: string; start: string; end: string; interval_seconds: number; service_id: string|null;
     environment: string|null; region: string|null };
   classification: Classification; authority: string; completeness: string; freshness: string|null;
-  bounded_reasons?: string[]; derived_metrics_sampled?: boolean;
+  bounded_reasons?: string[]; derived_metrics_sampled?: boolean; incidents_sampled?: boolean;
+  logs_by_severity_sampled?: boolean; aggregate_counts_scope_limited?: boolean;
   summary: { services: number; traces: number; metric_points: number; logs: number;
     error_rate: number|null; span_p50_ms: number|null; span_p95_ms: number|null; span_p99_ms: number|null;
+    error_rate_sampled?: boolean; latency_percentiles_sampled?: boolean;
     active_incidents: number; resolved_incidents: number; derived_metrics_sampled?: boolean };
   series: Point[]; services: ServiceAnalytics[];
   incidents: Array<{id:string;title:string;status:string;occurred_at:string;description:string}>;
@@ -65,6 +69,7 @@ export function SreAnalyticsDashboard({project,token,components,onOpenService,on
   const [loading,setLoading]=useState(true)
   const [error,setError]=useState('')
   const services=useMemo(()=>components.filter(component=>component.project_id===project.id),[components,project.id])
+  const currentData=data?.scope.project_id===project.id?data:null
 
   useEffect(()=>{setFilters(readFilters(project.id));setData(null)},[project.id])
   useEffect(()=>{
@@ -88,7 +93,7 @@ export function SreAnalyticsDashboard({project,token,components,onOpenService,on
     return()=>{current=false}
   },[project.id,token,filters,services])
 
-  const availableServices=data?.services??[]
+  const availableServices=currentData?.services??[]
   const health=availableServices.reduce((counts,item)=>({...counts,[item.health]:(counts[item.health]??0)+1}),
     {healthy:0,degraded:0,critical:0,unknown:0} as Record<string,number>)
   const topError=availableServices.filter(item=>item.error_rate!==null&&item.error_rate!==undefined)
@@ -108,33 +113,33 @@ export function SreAnalyticsDashboard({project,token,components,onOpenService,on
     </section>
     {loading&&<section className="tl-analytics-skeleton" role="status" aria-busy="true">Loading project analytics for {ranges.find(item=>item.key===filters.range)?.label}…</section>}
     {error&&<section className="tl-card tl-error" role="alert">Analytics unavailable: {error}</section>}
-    {data&&!loading&&<>
-      <div className="tl-analytics-provenance"><ShieldCheck size={15}/><span>{data.classification.replaceAll('_',' ')} · {data.authority.replaceAll('_',' ')} · {data.completeness==='bounded'?'sample-limited; aggregates may be incomplete':'complete query'} · latest matching record {data.freshness?new Date(data.freshness).toLocaleString():'not available'}</span><small>{new Date(data.scope.start).toLocaleString()} – {new Date(data.scope.end).toLocaleString()}</small></div>
-      {data.completeness==='bounded'&&<p className="tl-analytics-warning" role="status">Result is bounded: {(data.bounded_reasons??[]).join('; ')||'one or more result limits applied'}. Exact aggregate signal counts remain database-counted where applicable; derived percentiles and chart samples may be incomplete.</p>}
+    {currentData&&!loading&&<>
+      <div className="tl-analytics-provenance"><ShieldCheck size={15}/><span>{currentData.classification.replaceAll('_',' ')} · {currentData.authority.replaceAll('_',' ')} · {currentData.completeness==='bounded'?'bounded result':'complete query'} · latest matching record {currentData.freshness?new Date(currentData.freshness).toLocaleString():'not available'}</span><small>{new Date(currentData.scope.start).toLocaleString()} – {new Date(currentData.scope.end).toLocaleString()}</small></div>
+      {currentData.completeness==='bounded'&&<p className="tl-analytics-warning" role="status">Bounded result: {(currentData.bounded_reasons??[]).join('; ')||'one or more result limits applied'}. SQL signal counts cover the selected component scope{currentData.aggregate_counts_scope_limited?' (component inventory is capped)':''}; {currentData.derived_metrics_sampled?'error ratios, percentiles, severity breakdowns and chart samples are sample-derived.':'derived telemetry metrics are not capped.'}{currentData.incidents_sampled?' Incident list and timeline are capped; incident KPIs count the full eligible filtered set.':''}</p>}
       <div className="tl-analytics-stats">
-        <StatCard label="Services in scope" value={String(data.summary.services)} detail={`${health.healthy} with data and no active alert · ${health.unknown} unknown`} icon={Boxes}/>
+        <StatCard label="Services in scope" value={String(currentData.summary.services)} detail={`${health.healthy} healthy · ${health.unknown} unknown for ${currentData.classification}`} icon={Boxes}/>
         <StatCard label="Request throughput" value="Unavailable" detail="No authoritative request counter is defined for all service instrumentation." icon={Activity}/>
-        <StatCard label="Persisted trace spans" value={String(data.summary.traces)} detail={`Error ratio ${numberLabel(data.summary.error_rate===null?null:data.summary.error_rate*100,'%')} · ${data.classification}`} icon={Activity}/>
-        <StatCard label="Span P50 / P95 / P99" value={`${numberLabel(data.summary.span_p50_ms,' ms')} / ${numberLabel(data.summary.span_p95_ms,' ms')} / ${numberLabel(data.summary.span_p99_ms,' ms')}`} detail="Observed span durations; unavailable when timestamps are missing." icon={Clock3}/>
-        <StatCard label="Active / resolved incidents" value={`${data.summary.active_incidents} / ${data.summary.resolved_incidents}`} detail="Incident occurrence time in selected range" icon={AlertTriangle}/>
-        <StatCard label="Metric points / log records" value={`${data.summary.metric_points} / ${data.summary.logs}`} detail="No values are synthesized when a signal is absent" icon={ShieldCheck}/>
+        <StatCard label="Persisted trace spans" value={String(currentData.summary.traces)} detail={`Error ratio ${numberLabel(currentData.summary.error_rate===null?null:currentData.summary.error_rate*100,'%')}${currentData.summary.error_rate_sampled?' (sampled)':''} · ${currentData.classification}`} icon={Activity}/>
+        <StatCard label="Span P50 / P95 / P99" value={`${numberLabel(currentData.summary.span_p50_ms,' ms')} / ${numberLabel(currentData.summary.span_p95_ms,' ms')} / ${numberLabel(currentData.summary.span_p99_ms,' ms')}`} detail={`Observed span durations${currentData.summary.latency_percentiles_sampled?' (sampled)':''}; unavailable when timestamps are missing.`} icon={Clock3}/>
+        <StatCard label="Active / resolved incidents" value={`${currentData.summary.active_incidents} / ${currentData.summary.resolved_incidents}`} detail={`Eligible persisted incidents · ${currentData.classification} · selected time and service filters`} icon={AlertTriangle}/>
+        <StatCard label="Metric points / log records" value={`${currentData.summary.metric_points} / ${currentData.summary.logs}`} detail={`No values synthesized; ${currentData.logs_by_severity_sampled?'severity breakdown sampled':'exact SQL record counts'}`} icon={ShieldCheck}/>
       </div>
       <div className="tl-analytics-grid">
-        <section className="tl-card"><h3>Trace span records over time</h3><p className="tl-muted">Span volume, not inferred request throughput.</p><LineChart title="Persisted trace spans" points={data.series} readValue={point=>point.trace_spans} unit="spans"/></section>
-        <section className="tl-card"><h3>Trace error ratio over time</h3><p className="tl-muted">Only explicit OTLP error status codes count as errors.</p><LineChart title="Trace error ratio" points={data.series} readValue={point=>point.error_rate===null?null:point.error_rate*100} unit="%"/></section>
-        <section className="tl-card"><h3>Span latency percentiles</h3><p className="tl-muted">Percentiles are absent when captured spans lack valid duration timestamps.</p><div className="tl-latency-series"><div><b>P50</b><LineChart title="Span P50 latency" points={data.series} readValue={point=>point.span_p50_ms} unit="ms"/></div><div><b>P95</b><LineChart title="Span P95 latency" points={data.series} readValue={point=>point.span_p95_ms} unit="ms"/></div><div><b>P99</b><LineChart title="Span P99 latency" points={data.series} readValue={point=>point.span_p99_ms} unit="ms"/></div></div></section>
-        <section className="tl-card"><h3>Incident frequency</h3><p className="tl-muted">Uses persisted incident occurrence timestamps.</p><LineChart title="Incidents per interval" points={data.series} readValue={point=>point.incidents} unit="incidents"/></section>
-        <section className="tl-card"><h3>Service health distribution</h3><div className="tl-analytics-bars">{Object.entries(health).map(([key,value])=><div key={key}><span>{key}</span><b>{value}</b><i style={{width:`${data.summary.services?value/data.summary.services*100:0}%`}}/></div>)}</div><p className="tl-muted">Healthy means telemetry was received for this classification and no active linked alert exists; unknown is not healthy.</p></section>
+        <section className="tl-card"><h3>Trace span records over time{currentData.derived_metrics_sampled?' · sampled':''}</h3><p className="tl-muted">Span volume, not inferred request throughput; chart buckets use the detailed evidence sample.</p><LineChart title="Persisted trace spans" points={currentData.series} readValue={point=>point.trace_spans} unit="spans"/></section>
+        <section className="tl-card"><h3>Trace error ratio over time{currentData.derived_metrics_sampled?' · sampled':''}</h3><p className="tl-muted">Only explicit OTLP error status codes count as errors.</p><LineChart title="Trace error ratio" points={currentData.series} readValue={point=>point.error_rate===null?null:point.error_rate*100} unit="%"/></section>
+        <section className="tl-card"><h3>Span latency percentiles{currentData.derived_metrics_sampled?' · sampled':''}</h3><p className="tl-muted">Percentiles are absent when captured spans lack valid duration timestamps.</p><div className="tl-latency-series"><div><b>P50</b><LineChart title="Span P50 latency" points={currentData.series} readValue={point=>point.span_p50_ms} unit="ms"/></div><div><b>P95</b><LineChart title="Span P95 latency" points={currentData.series} readValue={point=>point.span_p95_ms} unit="ms"/></div><div><b>P99</b><LineChart title="Span P99 latency" points={currentData.series} readValue={point=>point.span_p99_ms} unit="ms"/></div></div></section>
+        <section className="tl-card"><h3>Incident frequency{currentData.incidents_sampled?' · list capped':''}</h3><p className="tl-muted">Uses persisted incident occurrence timestamps; KPIs count the full eligible set.</p><LineChart title="Incidents per interval" points={currentData.series} readValue={point=>point.incidents} unit="incidents"/></section>
+        <section className="tl-card"><h3>Service health distribution · {currentData.classification}</h3><div className="tl-analytics-bars">{Object.entries(health).map(([key,value])=><div key={key}><span>{key}</span><b>{value}</b><i style={{width:`${currentData.summary.services?value/currentData.summary.services*100:0}%`}}/></div>)}</div><p className="tl-muted">Health derives only from explicit span status in this classification; alerts are displayed separately. Unknown is not healthy.</p></section>
         <section className="tl-card"><h3>Top services by observed error ratio</h3>{topError.length?topError.map(item=><button className="tl-analytics-rank" key={item.component_id} onClick={()=>onOpenService(item.component_id)}><span>{item.name} · {item.environment}</span><b>{numberLabel(item.error_rate===null||item.error_rate===undefined?null:item.error_rate*100,'%')}</b></button>):<p className="tl-analytics-chart-empty">No error-status spans were returned for this scope.</p>}</section>
         <section className="tl-card"><h3>Top services by span P95</h3>{topLatency.length?topLatency.map(item=><button className="tl-analytics-rank" key={item.component_id} onClick={()=>onOpenService(item.component_id)}><span>{item.name} · {item.environment}</span><b>{numberLabel(item.span_p95_ms??null,' ms')}</b></button>):<p className="tl-analytics-chart-empty">No spans with valid duration timestamps were returned.</p>}</section>
         <section className="tl-card"><h3>Trace volume by service</h3>{availableServices.filter(item=>item.traces>0).sort((a,b)=>b.traces-a.traces).slice(0,8).map(item=><button className="tl-analytics-rank" key={item.component_id} onClick={()=>onOpenService(item.component_id)}><span>{item.name}</span><b>{item.traces}</b></button>)}{!availableServices.some(item=>item.traces>0)&&<p className="tl-analytics-chart-empty">No trace records for this scope.</p>}</section>
-        <section className="tl-card"><h3>Logs by severity</h3>{Object.entries(data.logs_by_severity).length?Object.entries(data.logs_by_severity).sort((a,b)=>b[1]-a[1]).map(([severity,count])=><div className="tl-analytics-severity" key={severity}><span>{severity}</span><b>{count}</b></div>):<p className="tl-analytics-chart-empty">No matching log records were persisted.</p>}</section>
+        <section className="tl-card"><h3>Logs by severity{currentData.logs_by_severity_sampled?' · sampled':''}</h3>{Object.entries(currentData.logs_by_severity).length?Object.entries(currentData.logs_by_severity).sort((a,b)=>b[1]-a[1]).map(([severity,count])=><div className="tl-analytics-severity" key={severity}><span>{severity}</span><b>{count}</b></div>):<p className="tl-analytics-chart-empty">No matching log records were persisted.</p>}</section>
       </div>
-      <section className="tl-card"><div className="tl-card-head"><div><h3>Service inventory</h3><p className="tl-muted">Health state is derived from linked active alerts and telemetry in the selected classification—not a synthetic score.</p></div><small>{availableServices.length} services in current filter</small></div>
+      <section className="tl-card"><div className="tl-card-head"><div><h3>Service inventory</h3><p className="tl-muted">Health state is derived from explicit span status in the selected classification—not a synthetic score. Active alerts are separate.</p></div><small>{availableServices.length} services in current filter</small></div>
         {availableServices.map(item=><button className="tl-analytics-service" key={item.component_id} onClick={()=>onOpenService(item.component_id)}><span><b>{item.name}</b><small>{item.service_name} · {item.environment}{item.region?` · ${item.region}`:''} · {item.kind}</small></span><span className={`tl-health-state ${item.health}`} title={item.health_basis}>{item.health.replaceAll('_',' ')}</span><span>{item.traces} spans · {item.metric_points} metrics · {item.logs} logs</span><small>Last telemetry {item.latest_observed_at?new Date(item.latest_observed_at).toLocaleString():'not in selected window'}</small></button>)}
         {!availableServices.length&&<p className="tl-analytics-chart-empty">No registered services match these filters. No missing signal is treated as zero health.</p>}
       </section>
-      <section className="tl-card"><h3>Incidents in range</h3>{data.incidents.map(item=><button className="tl-analytics-rank" key={item.id} onClick={()=>onOpenIncident(item.id)}><span><b>{item.title}</b><small>{item.status} · {new Date(item.occurred_at).toLocaleString()}</small></span><span>Open workspace →</span></button>)}{!data.incidents.length&&<p className="tl-analytics-chart-empty">No incidents were recorded in this time range.</p>}</section>
+      <section className="tl-card"><h3>Incidents in range · {currentData.classification}</h3>{currentData.incidents.map(item=><button className="tl-analytics-rank" key={item.id} onClick={()=>onOpenIncident(item.id)}><span><b>{item.title}</b><small>{item.status} · {new Date(item.occurred_at).toLocaleString()}</small></span><span>Open workspace →</span></button>)}{!currentData.incidents.length&&<p className="tl-analytics-chart-empty">No incidents match this classification and filter set.</p>}</section>
     </>}
   </>
 }

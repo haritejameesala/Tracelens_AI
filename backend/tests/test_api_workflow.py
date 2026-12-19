@@ -606,7 +606,7 @@ def test_project_analytics_uses_scoped_authoritative_otlp_and_keeps_synthetic_se
     assert round(body["summary"]["span_p95_ms"], 1) == 25.0
     assert body["logs_by_severity"] == {"error": 1}
     assert body["classification"] == "production" and body["authority"] == "authoritative"
-    assert body["services"][0]["health"] == "healthy"
+    assert body["services"][0]["health"] == "critical"
     assert "availability" not in body["summary"]
     assert any(value == 7 for point in body["series"]
                for key, value in point["metrics"].items()

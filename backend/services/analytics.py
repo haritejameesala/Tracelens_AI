@@ -85,6 +85,10 @@ def project_analytics(
     if authority is None:
         raise ValueError("Unsupported data classification")
 
+    project_components = select(Component.id).where(
+        Component.organization_id == organization_id,
+        Component.project_id == project_id,
+    )
     components_stmt = select(Component).where(
         Component.organization_id == organization_id,
         Component.project_id == project_id,
@@ -117,8 +121,11 @@ def project_analytics(
                 "summary": {"services": 0, "traces": 0, "metric_points": 0, "logs": 0,
                             "error_rate": None, "span_p50_ms": None, "span_p95_ms": None,
                             "span_p99_ms": None,
-                            "derived_metrics_sampled": False,
+                            "derived_metrics_sampled": False, "error_rate_sampled": False,
+                            "latency_percentiles_sampled": False,
                             "active_incidents": 0, "resolved_incidents": 0},
+                "derived_metrics_sampled": False, "logs_by_severity_sampled": False,
+                "aggregate_counts_scope_limited": False, "incidents_sampled": False,
                 "series": [], "services": [], "incidents": [], "logs_by_severity": {},
                 "available_environments": [], "available_regions": []}
 
@@ -181,8 +188,7 @@ def project_analytics(
     logs_by_bucket: dict[datetime, int] = defaultdict(int)
     logs_by_severity: dict[str, int] = defaultdict(int)
     durations: list[float] = []
-    trace_total = error_total = metric_total = log_total = 0
-    latest: datetime | None = None
+    trace_total = sampled_trace_total = error_total = metric_total = log_total = 0
     per_service: dict[UUID, dict[str, Any]] = {
         component.id: {"component_id": str(component.id), "name": component.name,
                        "service_name": component.external_id, "kind": component.kind,
@@ -194,7 +200,6 @@ def project_analytics(
         component = services_by_id.get(row.component_id)
         if component is None:
             continue
-        latest = max(latest, row.observed_at) if latest else row.observed_at
         service = per_service[row.component_id]
         service["latest_observed_at"] = row.observed_at.isoformat()
         payload = row.payload if isinstance(row.payload, dict) else {}
@@ -205,6 +210,7 @@ def project_analytics(
             is_error = _span_is_error(data)
             traces_by_bucket[bucket].append((is_error, duration))
             trace_total += 1
+            sampled_trace_total += 1
             error_total += int(is_error)
             service["traces"] += 1
             service["errors"] = service.get("errors", 0) + int(is_error)
@@ -247,44 +253,87 @@ def project_analytics(
     for component in components:
         service = per_service[component.id]
         exact_counts = service_counts.get(component.id, {})
+        sampled_service_traces = service["traces"]
+        sampled_service_metrics = service["metric_points"]
+        sampled_service_logs = service["logs"]
         service["traces"] = exact_counts.get("traces", 0)
         service["metric_points"] = exact_counts.get("metrics", 0)
         service["logs"] = exact_counts.get("logs", 0)
+        service["sampled_traces"] = sampled_service_traces
+        service["sampled_metric_points"] = sampled_service_metrics
+        service["sampled_logs"] = sampled_service_logs
+        service["errors_sampled"] = truncated
+        service["trace_counts_sampled"] = truncated
         service["latest_observed_at"] = (
             latest_by_service[component.id].isoformat() if latest_by_service.get(component.id) else None
         )
-        service["sampled_error_ratio"] = bool(truncated)
-        service["sampled_latency_percentiles"] = bool(truncated)
+        service["sampled_error_ratio"] = truncated
+        service["sampled_latency_percentiles"] = truncated
         alerts = alerts_by_service.get(component.id, {})
         service["active_alerts"] = sum(alerts.values())
         service["active_critical_alerts"] = alerts.get("critical", 0)
         service_durations = sorted(service.pop("span_durations_ms", []))
-        service["error_rate"] = (service.get("errors", 0) / service["traces"]
-                                 if service["traces"] else None)
+        service["error_rate"] = (service.get("errors", 0) / sampled_service_traces
+                                 if sampled_service_traces else None)
         service["span_p95_ms"] = (service_durations[max(0, ceil(len(service_durations) * .95) - 1)]
                                   if service_durations else None)
-        service["health"] = ("critical" if service["active_critical_alerts"] else
-                             "degraded" if alerts else
-                             "healthy" if service["latest_observed_at"] else "unknown")
-        service["health_basis"] = ("active project-scoped alert state" if alerts else
-                                  "authoritative OTLP received; no active linked alerts" if service["latest_observed_at"]
-                                  else "no telemetry in selected window")
+        service_error_rate = service["error_rate"]
+        if truncated:
+            service["health"] = "unknown"
+            service["health_basis"] = f"{classification} trace sample is capped; classification-specific health is incomplete"
+        elif sampled_service_traces and service_error_rate is not None:
+            service["health"] = "critical" if service_error_rate >= 1 else "degraded" if service_error_rate > 0 else "healthy"
+            service["health_basis"] = f"{classification} OTLP span status in selected window; alerts are displayed separately"
+        else:
+            service["health"] = "unknown"
+            service["health_basis"] = f"no {classification} trace status signal in selected window"
 
+    evidence_incident_scope = select(EvidenceRecord.incident_id).join(
+        Incident, Incident.id == EvidenceRecord.incident_id,
+    ).where(
+        EvidenceRecord.organization_id == organization_id,
+        Incident.organization_id == organization_id,
+        Incident.project_id == project_id,
+        EvidenceRecord.incident_id.is_not(None),
+        or_(EvidenceRecord.component_id.is_(None),
+            EvidenceRecord.component_id.in_(project_components)),
+    )
+    homogeneous_incident_authority = select(EvidenceRecord.incident_id).join(
+        Incident, Incident.id == EvidenceRecord.incident_id,
+    ).where(
+        EvidenceRecord.organization_id == organization_id,
+        Incident.organization_id == organization_id,
+        Incident.project_id == project_id,
+        EvidenceRecord.incident_id.is_not(None),
+        or_(EvidenceRecord.component_id.is_(None),
+            EvidenceRecord.component_id.in_(project_components)),
+    ).group_by(EvidenceRecord.incident_id).having(
+        func.count(func.distinct(EvidenceRecord.authority)) == 1,
+        func.min(EvidenceRecord.authority) == authority,
+    )
+    if service_id is not None or environment is not None or region is not None:
+        scoped_components = select(Component.id).where(
+            Component.organization_id == organization_id,
+            Component.project_id == project_id,
+        )
+        if service_id is not None:
+            scoped_components = scoped_components.where(Component.id == service_id)
+        if environment is not None:
+            scoped_components = scoped_components.where(Component.environment == environment)
+        if region is not None:
+            scoped_components = scoped_components.where(Component.region == region)
+        evidence_incident_scope = evidence_incident_scope.where(
+            EvidenceRecord.component_id.in_(scoped_components),
+        )
+    homogeneous_incident_ids = homogeneous_incident_authority.subquery()
+    eligible_incident_ids = select(homogeneous_incident_ids.c.incident_id).where(
+        homogeneous_incident_ids.c.incident_id.in_(evidence_incident_scope),
+    )
     incident_query = select(Incident).where(
         Incident.organization_id == organization_id, Incident.project_id == project_id,
         Incident.occurred_at >= start, Incident.occurred_at <= end,
+        Incident.id.in_(eligible_incident_ids),
     )
-    if service_id is not None or environment is not None or region is not None:
-        incident_query = incident_query.where(or_(
-            Incident.id.in_(select(Alert.incident_id).where(
-                Alert.organization_id == organization_id, Alert.project_id == project_id,
-                Alert.component_id.in_(component_ids), Alert.incident_id.is_not(None),
-            )),
-            Incident.id.in_(select(EvidenceRecord.incident_id).where(
-                EvidenceRecord.organization_id == organization_id,
-                EvidenceRecord.component_id.in_(component_ids), EvidenceRecord.incident_id.is_not(None),
-            )),
-        ))
     incidents = list(db.scalars(
         incident_query.order_by(Incident.occurred_at.desc()).limit(MAX_INCIDENTS + 1)
     ))
@@ -293,22 +342,12 @@ def project_analytics(
     incident_count_query = select(Incident.status, func.count(Incident.id)).where(
         Incident.organization_id == organization_id, Incident.project_id == project_id,
         Incident.occurred_at >= start, Incident.occurred_at <= end,
+        Incident.id.in_(eligible_incident_ids),
     )
-    if service_id is not None or environment is not None or region is not None:
-        incident_count_query = incident_count_query.where(or_(
-            Incident.id.in_(select(Alert.incident_id).where(
-                Alert.organization_id == organization_id, Alert.project_id == project_id,
-                Alert.component_id.in_(component_ids), Alert.incident_id.is_not(None),
-            )),
-            Incident.id.in_(select(EvidenceRecord.incident_id).where(
-                EvidenceRecord.organization_id == organization_id,
-                EvidenceRecord.component_id.in_(component_ids), EvidenceRecord.incident_id.is_not(None),
-            )),
-        ))
     all_project_incidents = db.execute(incident_count_query.group_by(Incident.status)).all()
     resolved_count = sum(count for status, count in all_project_incidents if status == "resolved")
     active_count = sum(count for status, count in all_project_incidents if status != "resolved")
-    error_rate = error_total / trace_total if trace_total else None
+    error_rate = error_total / sampled_trace_total if sampled_trace_total else None
     sorted_durations = sorted(durations)
     def percentile(p: float) -> float | None:
         if not sorted_durations:
@@ -336,12 +375,15 @@ def project_analytics(
         durations_here = sorted(values["duration_ms"])
         series.append({"at": cursor.isoformat(), "trace_spans": values["traces"],
                        "trace_errors": values["errors"],
-                       "error_rate": values["errors"] / values["traces"] if values["traces"] else None,
+            "error_rate": values["errors"] / values["traces"] if values["traces"] else None,
                        "span_p50_ms": durations_here[max(0, ceil(len(durations_here) * .50) - 1)] if durations_here else None,
                        "span_p95_ms": durations_here[max(0, ceil(len(durations_here) * .95) - 1)] if durations_here else None,
                        "span_p99_ms": durations_here[max(0, ceil(len(durations_here) * .99) - 1)] if durations_here else None,
                        "logs": values["logs"], "incidents": values["incidents"],
-                       "metrics": values.get("metrics", {})})
+            "metrics": values.get("metrics", {}), "trace_counts_sampled": truncated,
+                       "error_rate_sampled": truncated,
+                       "latency_percentiles_sampled": truncated,
+                       "metrics_sampled": truncated, "incidents_sampled": incidents_truncated})
         cursor = datetime.fromtimestamp(cursor.timestamp() + interval, timezone.utc)
 
     environments = list(db.scalars(select(Component.environment).where(
@@ -358,11 +400,14 @@ def project_analytics(
                 ("service inventory capped at 500 components", components_truncated),
                 ("incident list capped at 200 records", incidents_truncated),
             ) if limited],
-            "derived_metrics_sampled": truncated,
+            "derived_metrics_sampled": truncated, "logs_by_severity_sampled": truncated,
+            "aggregate_counts_scope_limited": components_truncated,
+            "incidents_sampled": incidents_truncated,
             "freshness": latest.isoformat() if latest else None,
             "summary": {"services": len(components), "traces": trace_total,
                         "metric_points": metric_total, "logs": log_total,
-                        "error_rate": error_rate, "span_p50_ms": percentile(.50),
+                        "error_rate": error_rate, "error_rate_sampled": truncated,
+                        "latency_percentiles_sampled": truncated, "span_p50_ms": percentile(.50),
                         "span_p95_ms": percentile(.95),
                         "span_p99_ms": percentile(.99), "active_incidents": active_count,
                         "derived_metrics_sampled": truncated,
