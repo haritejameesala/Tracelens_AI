@@ -552,6 +552,75 @@ See [Security documentation](docs/SECURITY.md) and [Telemetry provider trust](do
 
 ---
 
+## Product experience: from incident to operational learning
+
+TraceLens presents the workflow in one SRE workspace rather than hiding the learning loop behind an API-only demo.
+
+| Workspace | What an engineer can inspect |
+|---|---|
+| Incidents | Active and resolved incidents, severity, timelines, evidence and engineer-confirmed resolution |
+| Alerts | Alert source, service context, occurrences, acknowledgement and resolution workflow |
+| Architecture history | Registered services, dependencies and the architecture state known at a selected time |
+| Investigations | Structured AI investigation reports and evidence-linked reasoning |
+| Verification | Historical remediation recommendations and deterministic applicability verdicts |
+| Experience memory | Confirmed operational outcomes, memory lifecycle and historical recall |
+
+### User experience walkthrough
+
+```mermaid
+flowchart LR
+  A[Incident and alert] --> B[Inspect evidence]
+  B --> C[Run investigation]
+  C --> D[Review hypotheses and challenges]
+  D --> E[Confirm outcome]
+  E --> F[Explore retained experience]
+  F --> G[Investigate a related incident]
+  G --> H[Recall historical experience]
+  H --> I[Verify against current architecture]
+```
+
+The screenshots used in the team's demo should be presented in this same order: incident resolution, alert context, architecture history, deterministic verification and experience-memory retrieval. The most important evidence is the later recall result together with its provider status; a memory card alone is not sufficient to establish that Hindsight supplied the result.
+
+### Architecture and evidence visualisations
+
+TraceLens includes service/dependency views, architecture history, evidence relationships, and memory exploration. These are useful because the investigator can inspect not only the generated explanation but also the operational context and provenance behind it.
+
+```mermaid
+flowchart TB
+  Incident["Incident: Orders API connection pressure"]
+  Evidence["Evidence: traces, logs, metrics"]
+  Architecture["Architecture: service → pooler → database"]
+  Outcome["Confirmed root cause + remediation"]
+  Memory["Hindsight experience"]
+  Recall["Later related incident"]
+  Verify["Current-state verification"]
+  Incident --> Evidence
+  Incident --> Architecture
+  Evidence --> Outcome
+  Architecture --> Outcome
+  Outcome --> Memory
+  Memory --> Recall
+  Recall --> Verify
+  Architecture --> Verify
+  Evidence --> Verify
+```
+
+### Hackathon judging weights
+
+The official brief weights the evaluation as follows:
+
+```mermaid
+pie showData
+  title Hackathon judging weights
+  "Innovation" : 30
+  "Hindsight memory" : 25
+  "Technical implementation" : 20
+  "User experience" : 15
+  "Real-world impact" : 10
+```
+
+TraceLens's strongest story connects these criteria: a real SRE problem, a visible Hindsight learning loop, a multi-stage LangGraph investigation, deterministic safety checks and an engineer-facing workflow.
+
 ## Hackathon alignment and submission
 
 TraceLens is an **Engineering & DevOps incident response agent**: it remembers past incidents, root causes, resolution steps and which runbooks worked, then uses those experiences to inform future investigations. This directly addresses the business workflow described in the hackathon brief.
