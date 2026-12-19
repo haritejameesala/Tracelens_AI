@@ -36,11 +36,24 @@ class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     slug: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=100)
 
+    @field_validator("name")
+    @classmethod
+    def project_name_must_not_be_whitespace(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Project name cannot be blank")
+        return value
+
 
 class ProjectResponse(ProjectCreate):
     id: UUID
     organization_id: UUID
+    membership_role: str | None = None
     model_config = ConfigDict(from_attributes=True)
+
+
+class ProjectUpdate(ProjectCreate):
+    pass
 
 
 class ProjectInvitationCreate(BaseModel):

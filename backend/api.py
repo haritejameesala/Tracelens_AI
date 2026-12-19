@@ -75,6 +75,7 @@ from backend.schemas import (
     ProjectInvitationResponse,
     ProjectMembershipResponse,
     ProjectResponse,
+    ProjectUpdate,
     RegisterRequest,
     RemediationCreate,
     RemediationResponse,
@@ -186,10 +187,37 @@ def create_project(payload: ProjectCreate, user: User = Depends(current_user),
 
 
 @router.get("/projects", response_model=list[ProjectResponse], tags=["projects"])
-def list_projects(user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[Project]:
-    return list(db.scalars(select(Project).where(Project.organization_id == user.organization_id,
-                                                  Project.id.in_(visible_project_ids(db, user)))
-                           .order_by(Project.name)))
+def list_projects(user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[ProjectResponse]:
+    visible_ids = visible_project_ids(db, user)
+    rows = db.execute(select(Project, ProjectMembership.role).outerjoin(
+        ProjectMembership, (ProjectMembership.project_id == Project.id)
+        & (ProjectMembership.user_id == user.id)
+        & (ProjectMembership.organization_id == user.organization_id),
+    ).where(Project.organization_id == user.organization_id, Project.id.in_(visible_ids))
+        .order_by(Project.name, Project.id))
+    return [ProjectResponse.model_validate(project).model_copy(update={
+        "membership_role": "organization_admin" if user.role == "admin" else membership_role,
+    }) for project, membership_role in rows]
+
+
+@router.put("/projects/{project_id}", response_model=ProjectResponse, tags=["projects"])
+def update_project(project_id: UUID, payload: ProjectUpdate, user: User = Depends(current_user),
+                   db: Session = Depends(get_db)) -> ProjectResponse:
+    project = db.scalar(select(Project).where(
+        Project.id == project_id, Project.organization_id == user.organization_id,
+    ).with_for_update())
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    role = require_project_role(db, user, project_id, "project_admin")
+    project.name = payload.name.strip()
+    project.slug = payload.slug
+    try:
+        db.commit()
+        db.refresh(project)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Project slug already exists in this organization") from exc
+    return ProjectResponse.model_validate(project).model_copy(update={"membership_role": role})
 
 
 @router.get("/projects/{project_id}/members", response_model=list[ProjectMembershipResponse], tags=["team"])
