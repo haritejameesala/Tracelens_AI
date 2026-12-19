@@ -31,9 +31,12 @@ component-linked evidence must reference a component in that project. An
 incident is included only when its valid linked evidence has exactly one
 distinct authority and that authority matches the selected classification
 (production → authoritative, synthetic → synthetic, unverified → unverified,
-corroborated → corroborated). An incident with mixed-authority evidence is
-excluded from every classification view rather than assigned whichever class
-happens to be queried. Service, environment and region filters require a
+corroborated → corroborated). Classification uses the complete linked-evidence history for the incident, not
+only evidence observed inside the selected analytics time window. The selected
+time window filters incident occurrence and telemetry series; it does not change
+the incident's trust classification. An incident with mixed-authority evidence
+at any point in its linked history is excluded from every classification view
+rather than assigned whichever class happens to be queried. Service, environment and region filters require a
 matching linked evidence record and are applied identically to the incident
 list and the active/resolved KPI counts. Records with no component can qualify
 only when no service/environment/region filter is selected.
