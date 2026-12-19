@@ -6,6 +6,23 @@ This guide demonstrates the Hindsight learning loop. The goal is to show that a 
 
 A database connection-exhaustion incident affects the Orders API. An engineer confirms the root cause and records the remediation and observed outcome. TraceLens retains that experience in Hindsight. Later, a related incident occurs. TraceLens recalls the earlier experience, gives it to the Lead investigator as historical context, and independently checks whether the old remediation's assumptions still hold in the current architecture.
 
+## Provider configuration
+
+The current Hindsight Cloud API base URL documented by Hindsight is `https://api.hindsight.vectorize.io`. TraceLens uses that as its default in `backend/config.py` and `.env.example`. The demo uses a project-scoped bank ID derived by the backend:
+
+```text
+org-{organization_id}-project-{project_id}
+```
+
+Do not manually substitute a bank ID from another organization/project. The adapter derives it from the authenticated records. Configure:
+
+```env
+HINDSIGHT_API_KEY=your_hindsight_api_key
+HINDSIGHT_BASE_URL=https://api.hindsight.vectorize.io
+```
+
+Hindsight's current [Cloud API reference](https://docs.hindsight.vectorize.io/api-reference/reflect/) documents this API host. TraceLens currently uses the bank, retain and recall endpoints; it does not call `reflect()`.
+
 ## Before the demo
 
 - Use the hosted TraceLens demo and a dedicated synthetic project.
