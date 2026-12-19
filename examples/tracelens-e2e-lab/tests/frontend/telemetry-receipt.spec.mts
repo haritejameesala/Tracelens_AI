@@ -19,7 +19,7 @@ test('TraceLens discovers and queries persisted project-scoped OTLP signals', as
   await page.getByLabel('Password').fill(env.TRACELENS_DEMO_PASSWORD)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
-  await page.getByRole('button', { name: 'Telemetry' }).click()
+  await page.getByRole('button', { name: 'Observability' }).click()
 
   const service = page.getByLabel('Telemetry service')
   await expect(service.locator('option').filter({ hasText: 'orders-api' })).toHaveCount(1)

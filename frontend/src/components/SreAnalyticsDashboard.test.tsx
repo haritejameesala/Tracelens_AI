@@ -46,6 +46,17 @@ describe('SRE analytics dashboard', () => {
       Number(new Date(requested.searchParams.get('start')!).getTime())).toBeCloseTo(86_400_000, -3)
   })
 
+  it('renders a compact Overview from the same API measurements without fake throughput', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response(analytics)))
+    render(<SreAnalyticsDashboard compact project={project} token="token" components={[component]}
+      onOpenService={vi.fn()} onOpenIncident={vi.fn()} onOpenAnalytics={vi.fn()}/>)
+    expect(await screen.findByText('50%')).toBeTruthy()
+    expect(screen.getByText('12 ms')).toBeTruthy()
+    expect(screen.getByText('Unavailable')).toBeTruthy()
+    expect(screen.getByText(/No common authoritative request counter/)).toBeTruthy()
+    expect(screen.queryByRole('img', { name: 'Persisted trace spans chart' })).toBeNull()
+  })
+
   it('shows explicit empty and failed-query states instead of fabricated values', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => response({ ...analytics, services: [], series: [], incidents: [],
       summary: { ...analytics.summary, services: 0, traces: 0, metric_points: 0, logs: 0,
