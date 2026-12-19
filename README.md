@@ -34,12 +34,14 @@ The following captures are from the authenticated TraceLens E2E Lab workspace. T
 | Workspace | Screenshot |
 |---|---|
 | Incidents and resolution workflow | ![Incident resolution workspace](screenshots/05-incident-resolution.webp) |
+| Evidence relationships | ![Evidence relationship graph](screenshots/07-evidence-relationship-graph.webp) |
+| Memory relationships | ![Memory relationship graph](screenshots/08-memory-relationship-graph.webp) |
 | Alert ingestion and active alerts | ![Alerts workspace](screenshots/04-alerts.webp) |
 | Temporal service architecture | ![Architecture history workspace](screenshots/03-architecture-history.webp) |
 | Deterministic remediation verification | ![Deterministic verification workspace](screenshots/02-deterministic-verification.webp) |
 | Experience memory and recall UI | ![Memory retrieval workspace](screenshots/01-memory-retrieval.webp) |
 
-The memory retrieval capture shows a **local PostgreSQL fallback result** while the Hindsight status is `connected_empty`. It demonstrates the UI's fallback and status transparency; it is **not** evidence of a successful Hindsight provider recall. The two graph captures below are supporting visualisations of evidence and memory relationships, not standalone proof of provider-backed retrieval.
+The memory retrieval capture shows a **local PostgreSQL fallback result** while the Hindsight status is `connected_empty`. It demonstrates the UI's fallback and status transparency; it is **not** evidence of a successful Hindsight provider recall. The relationship graphs are visual exploration views over the demo dataset; they are not standalone proof of provider-backed retrieval. All screenshots use synthetic E2E Lab data.
 
 ![Evidence relationship visualisation](screenshots/07-evidence-relationship-graph.webp)
 
