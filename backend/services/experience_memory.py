@@ -147,7 +147,7 @@ def recall_local_experiences(db: Session, organization_id: UUID, query: str, lim
     return [{"id": str(row.id), "incident_id": str(row.incident_id),
              "project_id": str(row.project_id), "component_id": str(row.component_id),
              "environment": row.environment, "historical_at": row.confirmed_at.isoformat(),
-             "source": "postgresql_fallback", "relevance": None,
+             "source": "postgresql_fallback", "relevance": None, "scope_verified": True,
              "provenance": {"outcome_id": str(row.id), "incident_id": str(row.incident_id)}, "text": (
         f"Confirmed incident outcome. Root cause: {row.root_cause}. Remediation: {row.remediation}. "
         f"Outcome: {row.outcome}. Lessons: {row.lessons}")} for row in rows]
