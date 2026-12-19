@@ -25,7 +25,7 @@ test('workspace displays Alertmanager incidents and real provider telemetry with
   await expect(page.getByText('Orders API database connection pool is exhausted')).toBeVisible({ timeout: 30_000 })
   await expect(page.getByText(/alertmanager-live-lab/).first()).toBeVisible()
 
-  await page.getByRole('button', { name: 'Telemetry' }).click()
+  await page.getByRole('button', { name: 'Observability' }).click()
   await page.getByRole('button', { name: 'Query telemetry sources' }).click()
   for (const source of ['prometheus', 'tempo', 'loki', 'otlp']) {
     const card = page.locator('.tl-provider-card').filter({ has: page.getByText(source, { exact: true }) })
