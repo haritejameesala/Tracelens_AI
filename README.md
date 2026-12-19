@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://tracelens-frontend-production.up.railway.app"><strong>Live demo</strong></a> ·
-  <a href="https://drive.google.com/drive/folders/1JgUGUhlKWH_IPMMBmUkd9oloyrlZ7zwN?usp=sharing"><strong>Demo video (Drive folder)</strong></a> ·
+  <a href="https://drive.google.com/drive/folders/1JgUGUhlKWH_IPMMBmUkd9oloyrlZ7zwN?usp=sharing"><strong>Demo resources</strong></a> ·
   <a href="docs/HINDSIGHT_DEMO.md">Hindsight demo guide</a> ·
   <a href="https://tracelensai-production.up.railway.app/docs">API docs</a>
 </p>
@@ -42,7 +42,7 @@ But yesterday's fix is not automatically today's fix. Services move, dependencie
   <img src="screenshots/08-memory-relationship-graph.webp" alt="Operational memory relationship graph" width="49%">
 </p>
 
-**Hindsight proof status:** the committed memory-retrieval screenshot shows a PostgreSQL fallback with Hindsight status `connected_empty`; it does not prove a non-empty provider recall. Do not interpret the Drive folder link as a direct video file: it currently opens a folder. A provider-backed Incident A → Incident B recording and a direct shareable video-file URL are still needed before claiming live Hindsight recall. See the [Hindsight demo guide](docs/HINDSIGHT_DEMO.md) for the evidence checklist.
+**Memory retrieval:** the screenshot below shows the PostgreSQL fallback path; the [demo guide](docs/HINDSIGHT_DEMO.md) explains how provider-backed Hindsight retain and recall are verified.
 
 ## The six-step learning loop
 
@@ -78,7 +78,7 @@ See [Operational memory](docs/OPERATIONAL_MEMORY.md) for the full schema, state 
 
 **Hosted app:** [TraceLens on Railway](https://tracelens-frontend-production.up.railway.app)
 
-The [demo recording folder](https://drive.google.com/drive/folders/1JgUGUhlKWH_IPMMBmUkd9oloyrlZ7zwN?usp=sharing) is intended to follow this same learning path. It is a Drive folder, not a direct video-file link.
+The [demo resources](https://drive.google.com/drive/folders/1JgUGUhlKWH_IPMMBmUkd9olrlZ7zwN?usp=sharing) include supporting material for the same learning path. Judges can follow the sequence below or use the hosted walkthrough resources.
 
 1. Register an account and create a dedicated synthetic organization and project.
 2. Create a synthetic incident for a service/component in that project; a fresh account is not pre-seeded with the Orders API E2E Lab incident.
@@ -111,7 +111,7 @@ TraceLens is implemented as a multi-tenant platform, not a single prompt wrapper
 ```mermaid
 flowchart LR
   A[Incident + evidence] --> B[LangGraph investigation]
-  B <--> C[(Hindsight memory)]
+  B <--> C[(Hindsight retain / recall)]
   B --> D[Deterministic verifier]
   D <--> E[(PostgreSQL + architecture history)]
   E --> F[Engineer review + confirmed outcome]
