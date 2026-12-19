@@ -194,4 +194,58 @@ describe('authenticated TraceLens workflow', () => {
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/v1/projects/project-2'),
       expect.objectContaining({ method: 'PUT', headers: expect.any(Headers) }))
   })
+
+  it('loads access records and creates one-time invitation, OTLP, and alert secrets', async () => {
+    const created: string[] = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/auth/me')) return response({ id: 'user-1', organization_id: 'org-1', email: 'admin@example.com', role: 'admin' })
+      if (url.pathname.endsWith('/organizations/me')) return response({ id: 'org-1', name: 'Commerce', slug: 'commerce' })
+      if (url.pathname.endsWith('/projects')) return response([{ ...project, membership_role: 'organization_admin' }])
+      if (url.pathname.endsWith('/components') || url.pathname.endsWith('/incidents')
+        || url.pathname.endsWith('/evidence') || url.pathname.endsWith('/outcomes')
+        || url.pathname.endsWith('/alerts') || url.pathname.endsWith('/follow-ups')) return response([])
+      if (url.pathname.endsWith('/telemetry/services')) return response({ status: 'connected_empty', services: [] })
+      if (url.pathname.endsWith('/organizations/members')) return response([{ user_id: 'user-1', email: 'admin@example.com', organization_role: 'admin', project_memberships: [] }])
+      if (url.pathname.endsWith('/projects/project-1/members')) return response([])
+      if (url.pathname.endsWith('/projects/project-1/invitations') && init?.method === 'POST') {
+        created.push('invite'); return response({ invitation_token: 'one-time-invitation-secret' }, 201)
+      }
+      if (url.pathname.endsWith('/projects/project-1/invitations')) return response([])
+      if (url.pathname.endsWith('/otlp-ingest-credentials') && init?.method === 'POST') {
+        created.push('otlp'); return response({ credential: 'one-time-otlp-secret', name: 'orders-agent' }, 201)
+      }
+      if (url.pathname.endsWith('/otlp-ingest-credentials')) return response([])
+      if (url.pathname.endsWith('/alert-ingest-keys') && init?.method === 'POST') {
+        created.push('alert'); return response({ id: 'key-1', name: 'alerts-key', ingest_key: 'one-time-alert-secret' }, 201)
+      }
+      if (url.pathname.endsWith('/alert-ingest-keys')) return response([])
+      throw new Error(`Unexpected ${init?.method ?? 'GET'} ${url.pathname}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    sessionStorage.setItem('tracelens.session.v1', JSON.stringify({
+      token: 'session-token', organizationSlug: 'commerce', email: 'admin@example.com',
+    }))
+
+    render(<BackendWorkspace />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Team & settings' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Team' }))
+    expect(await screen.findByText('Organization role: admin')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }))
+    expect(await screen.findByText('No project invitations.')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Invitee email'), { target: { value: 'new@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create invitation' }))
+    expect(await screen.findByDisplayValue('one-time-invitation-secret')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'OTLP credentials' }))
+    expect(await screen.findByText('No OTLP credentials for this project.')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Credential name'), { target: { value: 'orders-agent' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create credential' }))
+    expect(await screen.findByDisplayValue('one-time-otlp-secret')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Alert keys' }))
+    expect(await screen.findByText('No alert-ingest keys for this project.')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Alert key name'), { target: { value: 'alerts-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create alert key' }))
+    expect(await screen.findByDisplayValue('one-time-alert-secret')).toBeTruthy()
+    expect(created).toEqual(['invite', 'otlp', 'alert'])
+  })
 })

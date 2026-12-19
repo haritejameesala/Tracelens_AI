@@ -361,3 +361,164 @@ def test_project_update_is_authorized_and_organization_scoped(postgres_api) -> N
                       headers={"Authorization": f"Bearer {other_token}"}, json={
                           "name": "Cross tenant", "slug": "cross-tenant",
                       }).status_code == 404
+
+
+def test_access_admin_org_update_membership_and_invitation_lifecycle(postgres_api) -> None:
+    client, _ = postgres_api
+    suffix = uuid4().hex[:10]
+    org_slug = f"access-{suffix}"
+    password = "a-long-admin-password-access"
+    assert client.post("/api/v1/auth/register", json={
+        "organization_name": "Access Test", "organization_slug": org_slug,
+        "email": "root@example.com", "password": password,
+    }).status_code == 201
+    root = client.post("/api/v1/auth/login", json={
+        "organization_slug": org_slug, "email": "root@example.com", "password": password,
+    }).json()["access_token"]
+    root_headers = {"Authorization": f"Bearer {root}"}
+    project = client.post("/api/v1/projects", headers=root_headers,
+                          json={"name": "Access Project", "slug": "access-project"}).json()
+    project_id = project["id"]
+
+    changed_org = client.put("/api/v1/organizations/me", headers=root_headers,
+                             json={"name": "Access Test Updated", "slug": org_slug})
+    assert changed_org.status_code == 200
+    assert changed_org.json()["name"] == "Access Test Updated"
+    duplicate_slug = f"duplicate-{suffix}"
+    assert client.post("/api/v1/auth/register", json={
+        "organization_name": "Slug Owner", "organization_slug": duplicate_slug,
+        "email": "slug-owner@example.com", "password": "a-long-slug-owner-password",
+    }).status_code == 201
+    assert client.put("/api/v1/organizations/me", headers=root_headers,
+                      json={"name": "Duplicate", "slug": duplicate_slug}).status_code == 409
+    invite = client.post(f"/api/v1/projects/{project_id}/invitations", headers=root_headers, json={
+        "project_id": project_id, "email": f"engineer-{suffix}@example.com", "role": "engineer",
+    })
+    assert invite.status_code == 201
+    invite_id, secret = invite.json()["id"], invite.json()["invitation_token"]
+    listed = client.get(f"/api/v1/projects/{project_id}/invitations", headers=root_headers)
+    assert listed.status_code == 200
+    assert listed.json()[0]["status"] == "pending"
+    assert "invitation_token" not in listed.json()[0] and "token_hash" not in listed.json()[0]
+    assert client.delete(f"/api/v1/projects/{project_id}/invitations/{invite_id}",
+                         headers=root_headers).status_code == 204
+    revoked = client.get(f"/api/v1/projects/{project_id}/invitations", headers=root_headers).json()[0]
+    assert revoked["status"] == "revoked"
+    assert revoked["revoked_at"] is not None
+    assert client.post("/api/v1/invitations/accept", json={
+        "invitation_token": secret, "password": "a-long-invitee-password",
+    }).status_code == 404
+
+    accepted_invite = client.post(f"/api/v1/projects/{project_id}/invitations", headers=root_headers, json={
+        "project_id": project_id, "email": f"member-{suffix}@example.com", "role": "viewer",
+    }).json()
+    assert client.post("/api/v1/invitations/accept", json={
+        "invitation_token": accepted_invite["invitation_token"],
+        "password": "a-long-invited-member-password",
+    }).status_code == 204
+    member_email = f"member-{suffix}@example.com"
+    member_token = client.post("/api/v1/auth/login", json={
+        "organization_slug": org_slug, "email": member_email,
+        "password": "a-long-invited-member-password",
+    }).json()["access_token"]
+    member_headers = {"Authorization": f"Bearer {member_token}"}
+    assert client.put("/api/v1/organizations/me", headers=member_headers,
+                      json={"name": "Unauthorized", "slug": org_slug}).status_code == 403
+    assert client.post(f"/api/v1/projects/{project_id}/invitations", headers=member_headers, json={
+        "project_id": project_id, "email": f"blocked-{suffix}@example.com", "role": "viewer",
+    }).status_code == 403
+
+    second_project = client.post("/api/v1/projects", headers=root_headers, json={
+        "name": "Second Access Project", "slug": f"second-access-{suffix}",
+    }).json()
+    second_invite = client.post(
+        f"/api/v1/projects/{second_project['id']}/invitations", headers=root_headers,
+        json={"project_id": second_project["id"], "email": member_email, "role": "engineer"},
+    ).json()
+    assert client.post("/api/v1/invitations/accept", json={
+        "invitation_token": second_invite["invitation_token"],
+        "password": "a-long-ignored-password",
+    }).status_code == 204
+    invited_member_id = next(
+        row["user_id"] for row in client.get(
+            f"/api/v1/projects/{project_id}/members", headers=root_headers,
+        ).json() if row["email"] == member_email
+    )
+    assert client.patch(f"/api/v1/projects/{project_id}/members/{invited_member_id}",
+                        headers=member_headers, json={"role": "engineer"}).status_code == 403
+    assert client.delete(f"/api/v1/projects/{project_id}/members/{invited_member_id}",
+                         headers=member_headers).status_code == 403
+    assert client.patch(f"/api/v1/projects/{project_id}/members/{invited_member_id}",
+                        headers=root_headers, json={"role": "engineer"}).status_code == 200
+    multi_project_membership = client.get("/api/v1/organizations/members", headers=root_headers).json()
+    member_record = next(row for row in multi_project_membership if row["email"] == member_email)
+    assert {item["project_id"] for item in member_record["project_memberships"]} == {
+        project_id, second_project["id"],
+    }
+    assert client.delete(f"/api/v1/projects/{project_id}/members/{invited_member_id}",
+                         headers=root_headers).status_code == 204
+    remaining_membership = client.get("/api/v1/organizations/members", headers=root_headers).json()
+    member_record = next(row for row in remaining_membership if row["email"] == member_email)
+    assert len(member_record["project_memberships"]) == 1
+    assert member_record["project_memberships"][0]["project_id"] == second_project["id"]
+    member_rows = client.get("/api/v1/organizations/members", headers=root_headers).json()
+    invited_member = next(row for row in member_rows if row["email"] == member_email)
+    assert invited_member["organization_role"] == "member"
+    assert invited_member["project_memberships"][0]["project_id"] == second_project["id"]
+    assert invited_member["project_memberships"][0]["role"] == "engineer"
+
+    member_list = client.get("/api/v1/organizations/members", headers=root_headers)
+    assert member_list.status_code == 200
+    assert all("token_hash" not in row and "password_hash" not in row for row in member_list.json())
+    assert any(row["organization_role"] == "admin" for row in member_list.json())
+    assert client.get(f"/api/v1/projects/{project_id}/members", headers=root_headers).status_code == 200
+
+    other_slug = f"other-{suffix}"
+    assert client.post("/api/v1/auth/register", json={
+        "organization_name": "Other", "organization_slug": other_slug,
+        "email": "other@example.com", "password": "a-long-other-password",
+    }).status_code == 201
+    other_token = client.post("/api/v1/auth/login", json={
+        "organization_slug": other_slug, "email": "other@example.com",
+        "password": "a-long-other-password",
+    }).json()["access_token"]
+    other_headers = {"Authorization": f"Bearer {other_token}"}
+    assert client.get("/api/v1/organizations/members", headers=other_headers).json()[0]["email"] == "other@example.com"
+    assert client.get(f"/api/v1/projects/{project_id}/invitations", headers=other_headers).status_code == 404
+    assert client.patch(f"/api/v1/projects/{project_id}/members/{uuid4()}",
+                        headers=other_headers, json={"role": "viewer"}).status_code == 404
+
+
+def test_alert_key_listing_never_discloses_secret_and_revoked_key_is_rejected(postgres_api) -> None:
+    client, _ = postgres_api
+    suffix = uuid4().hex[:10]
+    assert client.post("/api/v1/auth/register", json={
+        "organization_name": "Key Test", "organization_slug": f"keys-{suffix}",
+        "email": "key-admin@example.com", "password": "a-long-key-admin-password",
+    }).status_code == 201
+    token = client.post("/api/v1/auth/login", json={
+        "organization_slug": f"keys-{suffix}", "email": "key-admin@example.com",
+        "password": "a-long-key-admin-password",
+    }).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    project = client.post("/api/v1/projects", headers=headers,
+                          json={"name": "Key Project", "slug": "key-project"}).json()
+    component = client.post("/api/v1/components", headers=headers, json={
+        "project_id": project["id"], "external_id": "key-service", "name": "Key service",
+        "kind": "service", "environment": "test",
+    }).json()
+    created = client.post("/api/v1/alert-ingest-keys", headers=headers, json={
+        "project_id": project["id"], "name": "provider-key",
+    })
+    assert created.status_code == 201
+    raw = created.json()["ingest_key"]
+    rows = client.get(f"/api/v1/alert-ingest-keys?project_id={project['id']}", headers=headers)
+    assert rows.status_code == 200 and rows.json()[0]["status"] == "active"
+    assert "key_hash" not in rows.json()[0] and "ingest_key" not in rows.json()[0]
+    assert client.delete(f"/api/v1/alert-ingest-keys/{created.json()['id']}", headers=headers).status_code == 204
+    assert client.get(f"/api/v1/alert-ingest-keys?project_id={project['id']}", headers=headers).json()[0]["status"] == "revoked"
+    rejected = client.post("/api/v1/alerts/ingest", headers={"Authorization": f"Bearer {raw}"}, json={
+        "external_id": "test-alert", "component_id": component["id"], "fingerprint": "test-fp",
+        "title": "Test alert", "severity": "warning",
+    })
+    assert rejected.status_code == 401

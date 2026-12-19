@@ -41,6 +41,7 @@ from backend.schemas import (
     AlertIngestCreate,
     AlertIngestKeyCreate,
     AlertIngestKeyResponse,
+    AlertIngestKeySummary,
     AlertResponse,
     ArchitectureEventCreate,
     ArchitectureEventResponse,
@@ -64,7 +65,9 @@ from backend.schemas import (
     InvestigationJobResponse,
     InvestigationResponse,
     LoginRequest,
+    OrganizationMemberResponse,
     OrganizationResponse,
+    OrganizationUpdate,
     OTLPIngestCredentialCreate,
     OTLPIngestCredentialResponse,
     OTLPIngestCredentialSummary,
@@ -73,7 +76,9 @@ from backend.schemas import (
     ProjectInvitationAccept,
     ProjectInvitationCreate,
     ProjectInvitationResponse,
+    ProjectInvitationSummary,
     ProjectMembershipResponse,
+    ProjectMembershipUpdate,
     ProjectResponse,
     ProjectUpdate,
     RegisterRequest,
@@ -130,6 +135,47 @@ def current_organization(user: User = Depends(current_user), db: Session = Depen
     if organization is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     return organization
+
+
+@router.put("/organizations/me", response_model=OrganizationResponse, tags=["organizations"])
+def update_organization(payload: OrganizationUpdate, user: User = Depends(current_user),
+                        db: Session = Depends(get_db)) -> Organization:
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Organization administrator role required")
+    organization = db.scalar(select(Organization).where(Organization.id == user.organization_id).with_for_update())
+    if organization is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    organization.name = payload.name
+    organization.slug = payload.slug
+    try:
+        db.commit()
+        db.refresh(organization)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Organization slug already registered") from exc
+    return organization
+
+
+@router.get("/organizations/members", response_model=list[OrganizationMemberResponse], tags=["team"])
+def list_organization_members(user: User = Depends(current_user),
+                              db: Session = Depends(get_db)) -> list[OrganizationMemberResponse]:
+    users = list(db.scalars(select(User).where(User.organization_id == user.organization_id)
+                            .order_by(User.email)))
+    memberships = db.execute(select(ProjectMembership, Project.name).join(
+        Project, Project.id == ProjectMembership.project_id,
+    ).where(ProjectMembership.organization_id == user.organization_id,
+             ProjectMembership.user_id.in_([member.id for member in users]))
+        .order_by(Project.name, ProjectMembership.user_id)) if users else []
+    by_user: dict[UUID, list[ProjectMembershipResponse]] = {member.id: [] for member in users}
+    for membership, project_name in memberships:
+        by_user[membership.user_id].append(ProjectMembershipResponse(
+            user_id=membership.user_id, email=next(m.email for m in users if m.id == membership.user_id),
+            project_id=membership.project_id, role=membership.role, project_name=project_name,
+        ))
+    return [OrganizationMemberResponse(
+        user_id=member.id, email=member.email, organization_role=member.role,
+        project_memberships=by_user[member.id],
+    ) for member in users]
 
 
 @router.get("/auth/me", tags=["auth"])
@@ -232,16 +278,93 @@ def list_project_members(project_id: UUID, user: User = Depends(current_user),
             for m, email in rows]
 
 
+@router.patch("/projects/{project_id}/members/{member_user_id}",
+              response_model=ProjectMembershipResponse, tags=["team"])
+def update_project_member(project_id: UUID, member_user_id: UUID, payload: ProjectMembershipUpdate,
+                          user: User = Depends(current_user), db: Session = Depends(get_db)) -> ProjectMembershipResponse:
+    project = db.scalar(select(Project).where(
+        Project.id == project_id, Project.organization_id == user.organization_id,
+    ).with_for_update())
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    require_project_role(db, user, project_id, "project_admin")
+    membership = db.scalar(select(ProjectMembership).where(
+        ProjectMembership.organization_id == user.organization_id,
+        ProjectMembership.project_id == project_id,
+        ProjectMembership.user_id == member_user_id,
+    ).with_for_update())
+    target = db.scalar(select(User).where(User.id == member_user_id,
+                                          User.organization_id == user.organization_id))
+    if membership is None or target is None:
+        raise HTTPException(status_code=404, detail="Project member not found")
+    if membership.role == "project_admin" and payload.role != "project_admin":
+        admins = db.scalar(select(func.count()).select_from(ProjectMembership).where(
+            ProjectMembership.organization_id == user.organization_id,
+            ProjectMembership.project_id == project_id,
+            ProjectMembership.role == "project_admin",
+        )) or 0
+        org_admin_exists = db.scalar(select(User.id).where(
+            User.organization_id == user.organization_id, User.role == "admin",
+        ).limit(1))
+        if admins <= 1 and org_admin_exists is None:
+            raise HTTPException(status_code=409, detail="Cannot demote the last project administrator")
+    membership.role = payload.role
+    db.commit()
+    return ProjectMembershipResponse(user_id=target.id, email=target.email,
+                                     project_id=project_id, role=membership.role)
+
+
+@router.delete("/projects/{project_id}/members/{member_user_id}", status_code=204, tags=["team"])
+def remove_project_member(project_id: UUID, member_user_id: UUID, user: User = Depends(current_user),
+                          db: Session = Depends(get_db)) -> None:
+    project = db.scalar(select(Project).where(
+        Project.id == project_id, Project.organization_id == user.organization_id,
+    ).with_for_update())
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    require_project_role(db, user, project_id, "project_admin")
+    membership = db.scalar(select(ProjectMembership).where(
+        ProjectMembership.organization_id == user.organization_id,
+        ProjectMembership.project_id == project_id,
+        ProjectMembership.user_id == member_user_id,
+    ).with_for_update())
+    target = db.scalar(select(User).where(User.id == member_user_id,
+                                          User.organization_id == user.organization_id))
+    if membership is None or target is None:
+        raise HTTPException(status_code=404, detail="Project member not found")
+    if membership.role == "project_admin":
+        admins = db.scalar(select(func.count()).select_from(ProjectMembership).where(
+            ProjectMembership.organization_id == user.organization_id,
+            ProjectMembership.project_id == project_id,
+            ProjectMembership.role == "project_admin",
+        )) or 0
+        org_admin_exists = db.scalar(select(User.id).where(
+            User.organization_id == user.organization_id, User.role == "admin",
+        ).limit(1))
+        if admins <= 1 and org_admin_exists is None:
+            raise HTTPException(status_code=409, detail="Cannot remove the last project administrator")
+    db.delete(membership)
+    db.commit()
+
+
 @router.post("/projects/{project_id}/invitations", response_model=ProjectInvitationResponse,
              status_code=201, tags=["team"])
 def create_project_invitation(project_id: UUID, payload: ProjectInvitationCreate,
                               user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    # Serialize invitation creation per project so concurrent requests cannot both
+    # pass the active-invitation check for the same email.
+    project = db.scalar(select(Project).where(
+        Project.id == project_id, Project.organization_id == user.organization_id,
+    ).with_for_update())
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
     require_project_role(db, user, project_id, "project_admin")
     if payload.project_id != project_id:
         raise HTTPException(status_code=422, detail="Invitation project does not match route")
     if db.scalar(select(ProjectInvitation.id).where(
         ProjectInvitation.project_id == project_id, ProjectInvitation.email == str(payload.email).lower(),
-        ProjectInvitation.accepted_at.is_(None), ProjectInvitation.expires_at > datetime.now(timezone.utc),
+        ProjectInvitation.accepted_at.is_(None), ProjectInvitation.revoked_at.is_(None),
+        ProjectInvitation.expires_at > datetime.now(timezone.utc),
     )):
         raise HTTPException(status_code=409, detail="An active invitation already exists for this email")
     token = secrets.token_urlsafe(36)
@@ -260,12 +383,52 @@ def create_project_invitation(project_id: UUID, payload: ProjectInvitationCreate
             "project_id": project_id, "invitation_token": token, "expires_at": invitation.expires_at}
 
 
+@router.get("/projects/{project_id}/invitations", response_model=list[ProjectInvitationSummary], tags=["team"])
+def list_project_invitations(project_id: UUID, user: User = Depends(current_user),
+                             db: Session = Depends(get_db)) -> list[dict]:
+    require_project_role(db, user, project_id, "project_admin")
+    rows = db.scalars(select(ProjectInvitation).where(
+        ProjectInvitation.organization_id == user.organization_id,
+        ProjectInvitation.project_id == project_id,
+    ).order_by(ProjectInvitation.created_at.desc()))
+    now = datetime.now(timezone.utc)
+    results = []
+    for row in rows:
+        status = ("revoked" if row.revoked_at else "accepted" if row.accepted_at
+                  else "expired" if row.expires_at <= now else "pending")
+        results.append({"id": row.id, "organization_id": row.organization_id,
+                        "project_id": row.project_id, "email": row.email, "role": row.role,
+                        "expires_at": row.expires_at, "accepted_at": row.accepted_at,
+                        "revoked_at": row.revoked_at, "created_at": row.created_at,
+                        "status": status})
+    return results
+
+
+@router.delete("/projects/{project_id}/invitations/{invitation_id}", status_code=204, tags=["team"])
+def revoke_project_invitation(project_id: UUID, invitation_id: UUID,
+                              user: User = Depends(current_user), db: Session = Depends(get_db)) -> None:
+    require_project_role(db, user, project_id, "project_admin")
+    invitation = db.scalar(select(ProjectInvitation).where(
+        ProjectInvitation.id == invitation_id,
+        ProjectInvitation.organization_id == user.organization_id,
+        ProjectInvitation.project_id == project_id,
+    ).with_for_update())
+    if invitation is None:
+        raise HTTPException(status_code=404, detail="Invitation not found")
+    if invitation.accepted_at is not None or invitation.revoked_at is not None \
+            or invitation.expires_at <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=409, detail="Only pending invitations can be revoked")
+    invitation.revoked_at = datetime.now(timezone.utc)
+    db.commit()
+
+
 @router.post("/invitations/accept", status_code=204, tags=["team"])
 def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = Depends(get_db)) -> None:
     token_hash = hashlib.sha256(payload.invitation_token.encode()).hexdigest()
     invitation = db.scalar(select(ProjectInvitation).where(
         ProjectInvitation.token_hash == token_hash,
         ProjectInvitation.accepted_at.is_(None),
+        ProjectInvitation.revoked_at.is_(None),
         ProjectInvitation.expires_at > datetime.now(timezone.utc),
     ).with_for_update())
     if invitation is None:
@@ -307,6 +470,20 @@ def create_alert_ingest_key(payload: AlertIngestKeyCreate, user: User = Depends(
         raise HTTPException(status_code=409, detail="An ingest key with this name already exists") from exc
     return {"id": record.id, "project_id": record.project_id, "name": record.name,
             "ingest_key": raw_key, "created_at": record.created_at}
+
+
+@router.get("/alert-ingest-keys", response_model=list[AlertIngestKeySummary], tags=["alerts"])
+def list_alert_ingest_keys(project_id: UUID = Query(...), user: User = Depends(current_user),
+                           db: Session = Depends(get_db)) -> list[dict]:
+    require_project_role(db, user, project_id, "project_admin")
+    rows = db.scalars(select(AlertIngestKey).where(
+        AlertIngestKey.organization_id == user.organization_id,
+        AlertIngestKey.project_id == project_id,
+    ).order_by(AlertIngestKey.created_at.desc()))
+    return [{"id": row.id, "project_id": row.project_id, "name": row.name,
+             "created_at": row.created_at, "created_by": row.created_by,
+             "revoked_at": row.revoked_at, "status": "revoked" if row.revoked_at else "active"}
+            for row in rows]
 
 
 @router.post("/otlp-ingest-credentials", response_model=OTLPIngestCredentialResponse,
