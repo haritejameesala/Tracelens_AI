@@ -108,6 +108,7 @@ def test_recall_filters_structured_scope_and_keeps_provenance(monkeypatch) -> No
     assert memories[0]["source"] == "hindsight_cloud"
     assert memories[0]["incident_id"] == "inc-1"
     assert memories[0]["relevance"] == 0.91
+    assert memories[0]["scope_verified"] is True
 
 
 def test_project_banks_are_isolated_within_an_organization() -> None:
@@ -115,3 +116,41 @@ def test_project_banks_are_isolated_within_an_organization() -> None:
     assert experience_memory._bank_id(organization_id, project_a) != experience_memory._bank_id(
         organization_id, project_b)
     assert experience_memory._bank_id(organization_id, project_a).startswith(f"org-{organization_id}-project-")
+
+
+
+def test_recall_marks_missing_scope_unverified_and_does_not_drop_provenance(monkeypatch) -> None:
+    organization_id, project_id, component_id = uuid4(), uuid4(), uuid4()
+    monkeypatch.setattr(experience_memory, "get_settings", lambda: SimpleNamespace(
+        hindsight_api_key=SecretStr("hsk-test-only"), hindsight_base_url="https://memory.example"))
+
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"results": [
+                {"id": "legacy-unscoped", "text": "old memory without scope"},
+                {"id": "structured", "text": __import__("json").dumps({
+                    "record_type": "confirmed_incident_experience",
+                    "organization_id": str(organization_id),
+                    "project_id": str(project_id),
+                    "component_id": str(component_id),
+                    "environment": "production",
+                    "incident_id": "inc-2",
+                    "confirmed_at": "2026-12-18T10:00:00Z",
+                })},
+            ]}
+    class Client:
+        def __init__(self, timeout): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): return None
+        def put(self, *args, **kwargs): return Response()
+        def post(self, *args, **kwargs): return Response()
+
+    monkeypatch.setattr(experience_memory.httpx, "Client", Client)
+    memories = experience_memory.recall_experiences(
+        organization_id, "connection pool", project_id=project_id,
+        component_id=component_id, environment="production")
+    assert [item["id"] for item in memories] == ["legacy-unscoped", "structured"]
+    assert memories[0]["scope_verified"] is False
+    assert memories[1]["scope_verified"] is True
+    assert memories[1]["incident_id"] == "inc-2"
