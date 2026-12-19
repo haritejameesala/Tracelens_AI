@@ -1,156 +1,86 @@
 # TraceLens visual demo walkthrough
 
-> A judge-facing walkthrough of the complete incident-learning story. Follow the six stages in order so the audience can see that TraceLens learns from a confirmed incident and applies that experience cautiously to a later one.
+> A judge-facing guide to the visible TraceLens product experience. The screenshots in this document are real captures supplied from the authenticated E2E Lab workspace and are stored in the repository-level `screenshots/` directory.
 
 **Live application:** [TraceLens](https://tracelens-frontend-production.up.railway.app)  
 **API reference:** [OpenAPI / Swagger](https://tracelensai-production.up.railway.app/docs)  
-**Detailed Hindsight procedure:** [Hindsight demo guide](HINDSIGHT_DEMO.md)
+**Architecture:** [System architecture](ARCHITECTURE.md) · [Hindsight lifecycle](HINDSIGHT_DEMO.md)
 
-## Screenshot evidence status
+## Screenshot gallery
 
-The public deployment exposes the secure sign-in screen before any product workspace. The screenshot below was captured from the live deployment on 19 December 2026. It is genuine deployment evidence, but it is **not** evidence of incident resolution, Hindsight retention, recall or Memory Explorer behavior.
+### 1. Experience memory and retrieval
 
-The six product screenshots must be captured from an authenticated demo session with the synthetic project and provider status visible. They are intentionally not replaced with mockups or generated illustrations.
+![TraceLens experience memory and retrieval screen](../screenshots/01-memory-retrieval.webp)
 
-![Live TraceLens secure workspace entry screen](assets/demo/00-live-entry.png)
+The screen shows the experience-memory interface and a returned local experience. The provider status is `connected_empty`, so this capture demonstrates the **local PostgreSQL fallback and provider-status transparency**, not a successful Hindsight provider recall. Do not use this screenshot as proof that Hindsight returned the displayed memory.
 
-*Figure 0 — Live deployment entry point. Authentication is required before incident and memory screens can be inspected.*
+### 2. Deterministic remediation verification
 
-## The six-stage story
+![TraceLens deterministic verification screen](../screenshots/02-deterministic-verification.webp)
 
-Use one consistent synthetic service and project throughout. A recommended narrative is a connection-exhaustion incident affecting the Orders API. Confirm the actual root cause and remediation in the first incident; later create a related but non-identical incident.
+The example shows a historical recommendation to increase direct PostgreSQL connection-pool limits, followed by a deterministic `CONTRADICTED` verdict because the current architecture evidence says the Orders API uses a direct connection mode and the PostgreSQL primary dependency. The important product distinction is that historical recommendations are advisory; the current verifier evaluates their assumptions against current architecture/evidence.
 
-### 1. First incident and confirmed resolution
+### 3. Temporal architecture history
 
-**Walkthrough**
+![TraceLens architecture history screen](../screenshots/03-architecture-history.webp)
 
-1. Open the synthetic E2E Lab project and select the first connection-exhaustion incident.
-2. Show its incident timeline, service/component, environment and available traces, metrics and logs.
-3. Run the investigation and review the Lead and Challenger findings.
-4. Resolve the incident only after the team has established the root cause and performed the remediation.
-5. Enter the confirmed root cause, action taken, observed result and lessons.
+The architecture view exposes registered services and recorded dependencies for the Orders API. Use it to explain why remediation applicability depends on the architecture state and time being evaluated, rather than on a static diagram or a historical memory alone.
 
-**Screenshot must prove:** incident identity and affected service; evidence and investigation result; an explicitly engineer-confirmed outcome; and what was done plus the observed result.
+### 4. Alert ingestion and operations
 
-**Narration:** “TraceLens does not learn from an AI guess. It learns from an outcome an engineer has confirmed after investigating the evidence.”
+![TraceLens alerts screen](../screenshots/04-alerts.webp)
 
-**Capture file:** 01-confirmed-incident.png
+The alerts view shows an active synthetic pool-pressure alert and a resolved PostgreSQL connection-exhaustion alert, along with alert acknowledgement/resolution controls and the provider-ingest-key area. The records shown are synthetic demo data.
 
-### 2. Successful Hindsight retention
+### 5. Incident evidence and resolution workflow
 
-**Walkthrough**
+![TraceLens incident resolution screen](../screenshots/05-incident-resolution.webp)
 
-1. Open the outcome detail or Memory Explorer.
-2. Show the retention lifecycle for the outcome.
-3. Confirm that Hindsight is configured and the outcome reaches the successful retained state.
-4. Keep provider status and project/component/environment scope visible.
+The incident workspace brings incident selection, evidence attachment and engineer-confirmed resolution into one flow. The resolution form records confirmed root cause, action taken, observed result and optional lessons. This is the human confirmation boundary for operational learning; an AI-generated hypothesis alone should not become a confirmed memory.
 
-**Screenshot must prove:** provider-backed retained status, not merely a PostgreSQL record; the provider is Hindsight rather than a local fallback; and the retained experience links to the confirmed incident.
+### 6. Evidence relationship graph
 
-**Narration:** “PostgreSQL guarantees that our confirmed outcome is durable. Hindsight provides the persistent experience layer that makes it retrievable in a later investigation.”
+![TraceLens evidence relationship graph](../screenshots/07-evidence-relationship-graph.webp)
 
-**Capture file:** 02-hindsight-retention.png
+This graph visualises relationships among evidence concepts such as traces, logs, metrics, architecture, database and service context. Treat it as an exploration aid over the demo dataset, not as a substitute for inspecting source evidence and provenance.
 
-### 3. Second incident and actual Hindsight recall
+### 7. Memory relationship graph
 
-**Walkthrough**
+![TraceLens memory relationship graph](../screenshots/08-memory-relationship-graph.webp)
 
-1. Create or select a later, related incident involving the same project, service/component and environment.
-2. Use a related but not identical incident description.
-3. Start a new investigation.
-4. Open the recalled-experience or memory retrieval details.
+This graph visualises relationships among incident context, remediation and lessons. A graph relationship is not itself proof of Hindsight retention or recall; provider status and retention/recall records must be inspected separately.
 
-**Screenshot must prove:** this is a distinct, later incident; recall came from the Hindsight provider; the returned memory refers to the first confirmed outcome; and the scope matches the correct project/component/environment.
+## Suggested live demonstration sequence
 
-**Narration:** “Now the same service has another incident. TraceLens retrieves the earlier confirmed experience instead of starting with a blank slate.”
+1. **Start with the incident.** Identify the synthetic Orders API connection-pressure incident and show its service/environment context.
+2. **Establish the operational context.** Open Alerts and Architecture history to show the alert and recorded service dependencies.
+3. **Show the human confirmation boundary.** Explain that root cause, remediation and observed result are recorded by an engineer after investigation.
+4. **Show memory behavior accurately.** Distinguish PostgreSQL fallback from Hindsight provider-backed retention and recall. For a Hindsight proof, show a successful provider status and a later recall tied to the earlier confirmed outcome.
+5. **Show verification.** Open the deterministic verification view and explain why a historical fix can be contradicted by current architecture evidence.
+6. **Close with the graphs.** Use the evidence and memory relationship graphs as navigation/inspection aids, not as independent correctness proofs.
 
-**Capture file:** 03-hindsight-recall.png
+## What these screenshots do and do not establish
 
-### 4. Show how recalled memory changes the investigation
-
-**Walkthrough**
-
-1. Open the second incident's investigation report.
-2. Show the recalled experience supplied as historical context to the Lead investigator.
-3. Point out the earlier root cause, remediation and lessons relevant to the new incident.
-4. Show the current evidence and independent Challenger/verifier assessment.
-5. If possible, change an architecture dependency or introduce evidence that contradicts an old assumption. Show the old remediation being flagged for revalidation or contradiction rather than blindly repeated.
-
-**Screenshot must prove:** recalled experience is present in the later investigation; current incident evidence remains distinct; historical memory is advisory rather than current telemetry; and the deterministic verifier independently evaluates whether the old remediation still applies.
-
-**Narration:** “The memory changes what the investigator knows and considers. It does not dictate the answer. TraceLens checks the old assumptions against today's architecture and evidence.”
-
-**Capture file:** 04-memory-influences-investigation.png
-
-### 5. Memory Explorer: show the learning history
-
-**Walkthrough**
-
-1. Open the Experience memory / Memory Explorer workspace.
-2. Show the confirmed-outcome library and retention states.
-3. Open the first outcome to show provenance, version and scope.
-4. Show the later recall or related experience, where available.
-5. If demo data supports it, show architecture history, Memory Critic findings or reviewed remediation effectiveness. Do not imply unmeasured metrics are measured.
-
-**Screenshot must prove:** memory is inspectable and tied to confirmed outcomes; retention state and provenance are visible; history is project-scoped; and charts use actual persisted/reviewed data.
-
-**Narration:** “This is not an opaque vector store. Engineers can inspect what was remembered, why it was trusted, when it was corrected and how it relates to the system's architecture.”
-
-**Capture file:** 05-memory-explorer.png
-
-### 6. A clear, polished UI walkthrough
-
-**Walkthrough**
-
-Show the product in a deliberate sequence, without jumping between unrelated screens:
-
-1. Incidents — identify the operational problem.
-2. Alerts and evidence — establish what the system observed.
-3. Architecture history — establish service context.
-4. Investigations — show multi-perspective reasoning.
-5. Verification — show the deterministic safety decision.
-6. Experience memory — show retention and later recall.
-
-Keep the same project, service and incident pair visible throughout. Use a clean browser viewport, close developer tools, hide credentials and avoid long loading pauses.
-
-**Screenshot must prove:** navigation between workspaces is clear; project and service context are consistent; statuses and evidence are legible; and the interface supports the full story without requiring judges to understand internal APIs.
-
-**Narration:** “TraceLens brings incident response, architecture context, investigation, verification and operational learning into one SRE workspace.”
-
-**Capture file:** 06-workspace-overview.png
-
-## Capture checklist
-
-| File | Required evidence | Status |
+| Screenshot | What it demonstrates | What it does not prove |
 |---|---|---|
-| 00-live-entry.png | Public deployment entry screen | Captured |
-| 01-confirmed-incident.png | Engineer-confirmed first incident outcome | Needs authenticated capture |
-| 02-hindsight-retention.png | Successful Hindsight provider retention | Needs authenticated capture |
-| 03-hindsight-recall.png | Actual Hindsight recall in second incident | Needs authenticated capture |
-| 04-memory-influences-investigation.png | Recalled context and independent verification | Needs authenticated capture |
-| 05-memory-explorer.png | Learning history, scope and provenance | Needs authenticated capture |
-| 06-workspace-overview.png | Polished authenticated workspace | Needs authenticated capture |
+| Memory retrieval | Experience-memory UI, local fallback result, visible Hindsight status | Successful Hindsight provider recall |
+| Verification | Historical remediation recommendation and deterministic contradiction example | That every remediation is safe or that the model authorises changes |
+| Architecture history | Recorded service/dependency context | Complete discovery of every runtime dependency |
+| Alerts | Synthetic alert records and alert workflow UI | Production alerting against customer infrastructure |
+| Incident resolution | Evidence attachment and engineer-confirmed resolution form | That an unconfirmed AI hypothesis is promoted to memory |
+| Evidence graph | Relationship visualisation | Evidence validity without source/provenance inspection |
+| Memory graph | Memory relationship visualisation | Successful Hindsight retention or recall |
 
-## Evidence integrity rules
+## Evidence integrity checklist
 
-- Never label a PostgreSQL fallback result as Hindsight recall.
-- Never label a pending/failed retention attempt as successful retention.
-- Never use a static mockup as proof of a live product capability.
-- Keep synthetic E2E Lab data labelled as synthetic.
-- Redact API keys, bearer tokens, email addresses and private data before committing screenshots.
-- Record deployment URL, capture date and commit SHA in the demo evidence log.
-- If a workflow is not demonstrated live, describe it as documented or implemented—not verified in the hosted environment.
+- Label E2E Lab records as synthetic.
+- Never describe a PostgreSQL fallback result as Hindsight recall.
+- For Hindsight retention proof, show a successful provider-backed retention state.
+- For Hindsight recall proof, show provider status, the later investigation, and the returned memory's relationship to the earlier confirmed outcome.
+- Keep tokens, API keys, email addresses and private identifiers out of public screenshots.
+- Do not infer production readiness, security certification or universal reliability from a demo walkthrough.
+- Keep current architecture/evidence verification separate from historical memory retrieval.
 
-## Recommended presentation timing
+## Core narration
 
-| Stage | Time |
-|---|---:|
-| First incident and confirmed resolution | 60 sec |
-| Hindsight retention | 30 sec |
-| Second incident and recall | 60 sec |
-| Investigation influence and verification | 90 sec |
-| Memory Explorer | 45 sec |
-| Workspace tour and close | 45 sec |
-| **Total** | **5 min 30 sec** |
-
-The most important moment is the transition from stage 2 to stage 4: show that a confirmed experience was retained by Hindsight, recalled during a later incident, used as advisory context, and checked against current evidence. That is the core proof that TraceLens learns safely over time.
+> “TraceLens preserves engineer-confirmed operational experience, brings relevant history into later investigations, and then checks whether the old remediation assumptions still hold in the system as it exists now. Memory informs the investigation; current evidence and deterministic verification constrain the decision.”
