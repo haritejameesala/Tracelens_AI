@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+import pytest
 from pydantic import SecretStr
 
 from backend.services import experience_memory
@@ -10,6 +11,7 @@ from backend.services import experience_memory
 def test_hindsight_retention_uses_stable_document_id_for_retry(monkeypatch) -> None:
     organization_id = uuid4()
     outcome_id = uuid4()
+    project_id = uuid4()
     requests = []
 
     class Response:
@@ -17,7 +19,8 @@ def test_hindsight_retention_uses_stable_document_id_for_retry(monkeypatch) -> N
             return None
 
         def json(self):
-            return {"items": [{"id": "memory-id"}]}
+            return {"success": True, "bank_id": f"org-{organization_id}-project-{project_id}",
+                    "items_count": 1, "async": False}
 
     class Client:
         def __init__(self, timeout):
@@ -41,12 +44,72 @@ def test_hindsight_retention_uses_stable_document_id_for_retry(monkeypatch) -> N
         hindsight_api_key=SecretStr("hsk-test-only"), hindsight_base_url="https://memory.example/"))
     monkeypatch.setattr(experience_memory.httpx, "Client", Client)
 
-    assert experience_memory.retain_outcome(organization_id, "confirmed outcome", outcome_id) == "memory-id"
+    assert experience_memory.retain_outcome(
+        organization_id, "confirmed outcome", outcome_id,
+        project_id=project_id, metadata={"record_type": "confirmed_incident_experience",
+                                        "evidence_ids": ["e-1"], "source": {"kind": "arbiter"}},
+    ) == str(outcome_id)
     retain_call = requests[-1]
-    assert retain_call[1].endswith(f"org-{organization_id}/memories")
+    assert retain_call[1].endswith(f"org-{organization_id}-project-{project_id}/memories")
     assert retain_call[2]["json"]["items"][0] == {
-        "content": "confirmed outcome", "document_id": str(outcome_id),
+        "content": "confirmed outcome", "document_id": str(outcome_id), "update_mode": "replace",
+        "metadata": {"record_type": '"confirmed_incident_experience"',
+                      "evidence_ids": '["e-1"]', "source": '{"kind":"arbiter"}'},
     }
+    assert f"project-{project_id}" in retain_call[1]
+
+
+def test_hindsight_rejects_malformed_success_response(monkeypatch) -> None:
+    monkeypatch.setattr(experience_memory, "get_settings", lambda: SimpleNamespace(
+        hindsight_api_key=SecretStr("hsk-test-only"), hindsight_base_url="https://memory.example"))
+
+    class Response:
+        def raise_for_status(self): pass
+        def json(self): return {"success": True, "items_count": 1, "async": False}
+    class Client:
+        def __init__(self, timeout): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): return None
+        def put(self, *args, **kwargs): return Response()
+        def post(self, *args, **kwargs): return Response()
+    monkeypatch.setattr(experience_memory.httpx, "Client", Client)
+    org_id = uuid4()
+    try:
+        experience_memory.retain_outcome(org_id, "confirmed", uuid4())
+    except ValueError as exc:
+        assert "synchronous request" in str(exc)
+    else:
+        raise AssertionError("unidentifiable provider response must be retryable")
+
+
+def test_hindsight_live_contract_when_credentials_are_configured() -> None:
+    """Opt-in live contract: HINDSIGHT_API_KEY plus HINDSIGHT_BASE_URL are required."""
+    from backend.config import get_settings
+
+    settings = get_settings()
+    if not settings.hindsight_api_key:
+        pytest.skip("Hindsight credentials are not configured")
+    organization_id, project_id, document_id = uuid4(), uuid4(), uuid4()
+    component_id = uuid4()
+    metadata = {"organization_id": str(organization_id), "project_id": str(project_id),
+                "component_id": str(component_id), "environment": "integration-test",
+                "record_type": "confirmed_incident_experience", "outcome_id": str(document_id)}
+    probe = f"TraceLens Hindsight contract probe {document_id}"
+    first = experience_memory.retain_outcome(
+        organization_id, probe, document_id,
+        project_id=project_id, metadata=metadata)
+    second = experience_memory.retain_outcome(
+        organization_id, probe + " updated", document_id,
+        project_id=project_id, metadata=metadata)
+    assert first and second
+    assert first == second, "stable document_id must update the same retained memory"
+    recalled = experience_memory.recall_experiences(
+        organization_id, probe, project_id=project_id,
+        component_id=component_id, environment="integration-test")
+    matching = [row for row in recalled
+                if row["provenance"].get("outcome_id") == str(document_id)]
+    assert matching, "retained structured metadata must be recallable"
+    assert matching[0]["scope_verified"] is True
 
 
 def test_hindsight_retention_refuses_missing_credential(monkeypatch) -> None:

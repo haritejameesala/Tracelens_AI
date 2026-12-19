@@ -120,7 +120,7 @@ def test_confirmed_resolution_is_durable_and_memory_retention_is_tenant_scoped(p
         "project_id": project["id"], "title": "Connection exhaustion"}).json()
     retained = []
     monkeypatch.setattr(backend.config, "get_settings", lambda: SimpleNamespace(hindsight_api_key=object()))
-    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content, document_id=None, project_id=None: retained.append((org_id, content, document_id, project_id)) or "memory-1")
+    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content, document_id=None, project_id=None, metadata=None: retained.append((org_id, content, document_id, project_id)) or "memory-1")
     response = client.post(f"/api/v1/incidents/{incident['id']}/resolve", headers=headers, json={
         "component_id": component["id"], "root_cause": "Pool exhaustion from excess direct connections",
         "remediation": "Set bounded connection pool and restart workers",

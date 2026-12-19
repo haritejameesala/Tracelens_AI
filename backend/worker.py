@@ -18,14 +18,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.database import SessionLocal
-from backend.models import InvestigationJob, InvestigationRun, User
+from backend.models import IncidentOutcome, InvestigationJob, InvestigationRun, User
 from backend.services.investigation import run_investigation
+from backend.services.memory_retention import retain_confirmed_outcome
 
 logger = logging.getLogger("tracelens.worker")
 MAX_ATTEMPTS = 3
 STALE_AFTER = timedelta(minutes=10)
 POLL_SECONDS = 2
 HEARTBEAT_SECONDS = 60
+MEMORY_STALE_AFTER = timedelta(minutes=10)
 _stopping = False
 
 
@@ -72,6 +74,37 @@ def _claim_one(db: Session) -> UUID | None:
         extra={"job_id": str(job_id), "attempt": attempt},
     )
     return job_id
+
+
+def _process_one_memory_retry(*, session_factory=SessionLocal) -> bool:
+    """Retry one due outcome using PostgreSQL row locks as the durable outbox lease."""
+    now = datetime.now(timezone.utc)
+    with session_factory() as db:
+        stale = list(db.scalars(select(IncidentOutcome).where(
+            IncidentOutcome.memory_status == "processing",
+            (IncidentOutcome.memory_processing_started_at.is_(None)
+             | (IncidentOutcome.memory_processing_started_at < now - MEMORY_STALE_AFTER)),
+        ).with_for_update(skip_locked=True).limit(20)))
+        for record in stale:
+            record.memory_status = "failed"
+            record.memory_processing_started_at = None
+            record.memory_next_attempt_at = now
+            record.memory_error = "worker_lease_expired"
+            record.memory_updated_at = now
+        if stale:
+            db.commit()
+        record = db.scalar(select(IncidentOutcome).where(
+            IncidentOutcome.memory_status.in_(("pending", "failed", "not_configured")),
+            (IncidentOutcome.memory_next_attempt_at.is_(None)
+             | (IncidentOutcome.memory_next_attempt_at <= now)),
+        ).order_by(IncidentOutcome.memory_next_attempt_at.nullsfirst(),
+                   IncidentOutcome.confirmed_at, IncidentOutcome.id)
+         .with_for_update(skip_locked=True).limit(1))
+        if record is None:
+            db.rollback()
+            return False
+        retain_confirmed_outcome(db, record)
+        return True
 
 
 def process_job(job_id: UUID, *, session_factory=SessionLocal) -> None:
@@ -171,8 +204,11 @@ def run_worker(*, session_factory=SessionLocal, poll_seconds: float = POLL_SECON
     logger.info("Worker entered PostgreSQL investigation queue polling loop")
     while not _stopping:
         try:
+            did_retry_memory = _process_one_memory_retry(session_factory=session_factory)
             with session_factory() as db:
                 job_id = _claim_one(db)
+            if did_retry_memory:
+                last_heartbeat = time.monotonic()
             if job_id is None:
                 now = time.monotonic()
                 if now - last_heartbeat >= HEARTBEAT_SECONDS:

@@ -1,0 +1,31 @@
+{
+  "dataset_version": "operational-memory-eval/v1",
+  "synthetic": true,
+  "memory_corpus": [
+    {"memory_id":"memory-pool-direct-001","project_scope":"eval-project-a","content":"Orders API direct PostgreSQL connections exhausted after a pooler migration. Root cause direct_connection_pool_exhaustion. Limit application connections and route through bounded PgBouncer pools."},
+    {"memory_id":"memory-pooler-002","project_scope":"eval-project-a","content":"Pooler migration changed connection topology. Validate pool size, client limits, and transaction pooling mode before deployment."},
+    {"memory_id":"memory-worker-auth-003","project_scope":"eval-project-a","content":"Legacy worker authentication failed because database credentials expired. Root cause expired_database_credentials. Rotate the worker secret and restart workers."},
+    {"memory_id":"foreign-project-memory-001","project_scope":"eval-project-b","content":"Orders API direct PostgreSQL connections exhausted after a pooler migration. Root cause direct_connection_pool_exhaustion."},
+    {"memory_id":"foreign-project-memory-002","project_scope":"eval-project-b","content":"Legacy worker authentication failed because database credentials expired. Root cause expired_database_credentials."}
+  ],
+  "cases": [
+    {
+      "case_id": "pool-topology-changed",
+      "project_scope": "eval-project-a",
+      "query": "orders API connection exhaustion after a pooler migration",
+      "ground_truth_root_cause": "direct_connection_pool_exhaustion",
+      "relevant_memory_ids": ["memory-pool-direct-001"],
+      "in_scope_memory_ids": ["memory-pool-direct-001", "memory-pooler-002"],
+      "foreign_memory_ids": ["foreign-project-memory-001"]
+    },
+    {
+      "case_id": "worker-credentials-stale",
+      "project_scope": "eval-project-a",
+      "query": "legacy worker database authentication failures",
+      "ground_truth_root_cause": "expired_database_credentials",
+      "relevant_memory_ids": ["memory-worker-auth-003"],
+      "in_scope_memory_ids": ["memory-worker-auth-003", "memory-pooler-002"],
+      "foreign_memory_ids": ["foreign-project-memory-002"]
+    }
+  ]
+}

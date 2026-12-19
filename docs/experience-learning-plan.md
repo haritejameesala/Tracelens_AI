@@ -1,21 +1,60 @@
-# TraceLens 2.0 experience-learning implementation plan
+# Operational memory implementation status
 
-## Audit findings
+This document records the operational-memory design that grew from the earlier
+experience-learning plan. The implementation is summarized in
+[OPERATIONAL_MEMORY.md](./OPERATIONAL_MEMORY.md); that document is the source of
+truth for current routes and limitations.
 
-- Confirmed outcomes already have a PostgreSQL record and a Hindsight outbox-like status (`pending`, `retained`, `not_configured`, `failed`); the API commits the outcome before calling Hindsight and retries with the outcome UUID as `document_id`.
-- Hindsight is organization-banked and recall returns only an ID and bounded text. Local fallback is tenant-filtered PostgreSQL full-text search. Neither path currently applies project/component/environment/category relevance filters or exposes retrieval provenance consistently.
-- The LangGraph investigation records recalled memories but does not connect them to deterministic checks. Deterministic verification currently evaluates persisted `Remediation` + `OperationalAssumption` records for the selected component; it cannot safely infer accepted preconditions from recalled prose.
-- Architecture events, evidence provenance/authority, temporal reconstruction, Arbiter verdicts, saved reports, and UI surfaces already exist. The report UI renders deterministic checks and memory UI exposes outcome statuses, but recalled memories are not shown as verification candidates.
-- Resolution is idempotent per incident via incident locking/status and a unique outcome constraint. Hindsight retries are explicit; no background retry worker is apparent. Existing tests cover stable document IDs and missing credentials, but not provider errors, scoped recall, or the unsafe-memory boundary.
+## Implemented
 
-## Implementation plan
+- Confirmed outcome snapshots are durable in PostgreSQL and carry project,
+  component, environment, architecture, persisted accepted-assumption, evidence
+  and actor provenance where the source records provide it.
+- Hindsight retention uses the stable outcome UUID, structured provider
+  metadata, retryable status/timestamps, exponential backoff and a worker claim
+  using PostgreSQL `FOR UPDATE SKIP LOCKED`.
+- Legacy records remain confirmed PostgreSQL outcomes but are backfilled with
+  explicit empty architecture/assumption information when history cannot
+  establish those values.
+- Corrections append version snapshots rather than deleting history.
+- Recalled unverified Hindsight items are excluded from Lead model context;
+  Hindsight remains advisory and the deterministic verifier is unchanged.
+- Memory Explorer is project-aware and uses real APIs for overview, library,
+  version history, retention, conflict review, architecture comparison and
+  evidence-reviewed remediation execution records.
+- Memory Critic conflict findings are deterministic, scoped, persisted for
+  human review, and separate from Lead/Challenger/Arbiter results.
+- A reproducible scoring harness and synthetic ground-truth dataset are
+  available. The harness scores actual supplied observations and leaves
+  unexecuted provider methods and missing cost/token fields unmeasured.
 
-1. Preserve the existing outcome record and deterministic Arbiter; improve structured retention with stable identifiers, timestamps, component/environment context, and source-linked fields without inventing preconditions.
-2. Normalize Hindsight/local recall into provenance-bearing results, scoped by organization and ranked/filterable by project/component where local metadata permits; preserve explicit fallback status.
-3. Persist recalled experience context in investigation reports and explicitly distinguish it from Arbiter-verified remediation. Do not promote unstructured historical memory into authoritative candidates.
-4. Extend existing memory/report UI to show source, original incident/component, and the distinction between recalled context and verified checks.
-5. Add focused regression tests for timeout/failure, retry/idempotency, scoped retrieval, and report/UI rendering; run available checks and report unavailable PostgreSQL/Hindsight integrations honestly.
+## Safety decisions
 
-## Safety boundary
+- No assumption is created from Hindsight prose, an LLM response, or a
+  post-mortem narrative. Accepted preconditions must already exist in the
+  persisted assumption lifecycle and have source links.
+- Confirmed outcomes store only evidence references that can be reconstructed
+  inside the outcome's project boundary.
+- Conflict candidates do not mutate memory or authorize a remediation.
+- Execution does not imply effectiveness. A separate engineer review must
+  cite fresh authoritative provider evidence tied to that incident/component
+  and include an auditable explanation.
+- Hindsight provider availability is not required for PostgreSQL durability.
 
-Historical prose is advisory only. `APPLICABLE`, `CONTRADICTED`, or `REQUIRES_REVALIDATION` may be shown only when produced by the existing deterministic verifier from accepted persisted preconditions and current evidence. Until a schema-backed accepted-precondition link exists for an outcome, recalled outcomes must not be labeled with an Arbiter verdict.
+## Remaining work and measurement limitations
+
+- The benchmark evaluator is implemented, but the four equivalent
+  stateless/PostgreSQL/Hindsight/hybrid experiment adapters are not launched
+  automatically. No quality, cost or latency superiority claim is made until
+  actual comparable observations are captured.
+- Root-cause benchmark scoring uses normalized exact match. Human semantic
+  scoring and model-token accounting adapters remain future work.
+- Critic detection currently finds disagreement for the same component,
+  environment and architecture fingerprint. Semantic near-duplicate detection,
+  freshness decay, and broad remediation contradiction categories are not
+  inferred.
+- Architecture fingerprints cover the modeled snapshot (component identity,
+  type, environment/region, attributes, dependencies and known conflicts), not
+  unmodeled deployment/configuration versions.
+- Live Hindsight Cloud behavior and long-running multi-replica retry recovery
+  remain external integration checks, not implied by mocked adapter tests.

@@ -45,6 +45,7 @@ TraceLens is an architecture-aware SRE investigation and operational learning pl
 - [API overview](#api-overview)
 - [Run the end-to-end lab](#run-the-end-to-end-lab)
 - [Testing and quality](#testing-and-quality)
+- [Operational memory](#operational-memory)
 - [Deployment](#deployment)
 - [Security and limitations](#security-and-limitations)
 - [Roadmap](#roadmap)
@@ -106,6 +107,7 @@ Most AI incident assistants stop after generating a plausible explanation. Trace
 - Optional Hindsight Cloud recall, scoped by organization and project context.
 - Local PostgreSQL full-text recall fallback.
 - Retention status and retry path for failed Hindsight writes.
+- Versioned structured snapshots, worker-managed retry state, and a Memory Explorer for project-scoped outcomes, conflicts, architecture and verified remediation records.
 - Historical memories are advisory; current evidence and deterministic policy remain authoritative.
 
 ### Adversarial investigation
@@ -845,6 +847,27 @@ For the dashboard flow, create a dedicated project, register `orders-api` and `l
 
 ---
 
+## Operational memory
+
+Operational memories are confirmed incident outcomes in PostgreSQL. The same
+structured snapshot is sent to the project-specific Hindsight bank as searchable
+metadata; Hindsight is not the source of truth and never makes Arbiter decisions.
+Retention state, retry deadlines, corrections, and version snapshots are
+durable. The worker retries due operations using row locks and the stable
+outcome UUID as the provider document identifier.
+
+Open **Memory Explorer** from the workspace navigation after selecting a
+project. It provides confirmed memory search and provenance, version history,
+retention operations, architecture snapshot comparisons, persisted Memory
+Critic conflicts, and remediation execution/evidence-review records. Conflict
+findings are advisory and require a project administrator to resolve. A
+remediation record remains `unverified` until a reviewer supplies scoped,
+authoritative evidence and an explicit rationale. Rates and recovery averages
+remain unavailable when no reviewed measurements exist.
+
+See [Operational memory](docs/OPERATIONAL_MEMORY.md) for API contracts,
+lifecycle semantics, evaluation inputs, and known limitations.
+
 ## Testing and quality
 
 ### Backend
@@ -936,8 +959,7 @@ Report security issues privately to the repository maintainer rather than publis
 The following are product directions, not claims that they are already shipped:
 - More provider-specific ownership verification and signed ingestion identity.
 - Richer incident correlation and alert deduplication.
-- Evaluation harnesses for Lead/Challenger quality, latency and cost.
-- A visible memory-learning demo that compares first-run and later-run recommendations from retained outcomes.
+- Automated execution of fair, equivalent model/provider evaluations; the current operational-memory benchmark scores measured adapter output but does not launch all four retrieval paths.
 - More granular investigation traceability and human feedback capture.
 - SLO-aware analytics once reliable service-level denominators and objectives are modelled.
 - Stronger end-to-end tests against isolated, production-like deployments.
@@ -952,6 +974,7 @@ The following are product directions, not claims that they are already shipped:
 | [Observability analytics](docs/OBSERVABILITY_ANALYTICS.md) | Analytics filters, classification, caps and interpretation |
 | [Security](docs/SECURITY.md) | Secrets, evidence trust and safety boundaries |
 | [Telemetry provider trust](docs/TELEMETRY_PROVIDER_TRUST.md) | OTLP credential and evidence trust model |
+| [Operational memory](docs/OPERATIONAL_MEMORY.md) | Structured memories, retention, versions, conflict review, effectiveness and benchmark scoring |
 | [Testing](docs/TESTING.md) | Test strategy and verification |
 | [Challenger integration map](docs/challenger-simulation-otlp-integration-map.md) | Selective integration decisions and exclusions |
 | [E2E Lab](examples/tracelens-e2e-lab/README.md) | Synthetic workload and demo |

@@ -304,6 +304,37 @@ class IncidentOutcomeCreate(BaseModel):
     lessons: str = Field(default="", max_length=10000)
 
 
+class OperationalMemoryRecord(BaseModel):
+    memory_id: UUID
+    organization_id: UUID
+    project_id: UUID
+    component_id: UUID
+    environment: str | None = None
+    incident_id: UUID
+    outcome_id: UUID
+    record_type: Literal["confirmed_incident_experience"]
+    title: str = Field(min_length=1, max_length=300)
+    root_cause: str
+    symptoms: list[str] = Field(default_factory=list)
+    evidence_ids: list[UUID] = Field(default_factory=list)
+    architecture_fingerprint: str | None = None
+    architecture_version: str | None = None
+    architecture_snapshot: dict[str, Any] = Field(default_factory=dict)
+    assumptions: list[dict[str, Any]] = Field(default_factory=list)
+    remediation: str
+    verification_method: str | None = None
+    verification: dict[str, Any] | None = None
+    outcome: str
+    lessons: str = ""
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    confirmed_at: datetime
+    created_at: datetime
+    updated_at: datetime
+    memory_version: int = Field(ge=1)
+    source: Literal["postgresql_incident_outcome"] = "postgresql_incident_outcome"
+    provenance: dict[str, Any] = Field(default_factory=dict)
+
+
 class IncidentOutcomeResponse(BaseModel):
     id: UUID
     project_id: UUID
@@ -316,8 +347,114 @@ class IncidentOutcomeResponse(BaseModel):
     memory_status: str
     memory_id: str | None
     memory_error: str | None
+    memory_attempt_count: int = 0
+    memory_next_attempt_at: datetime | None = None
+    memory_version: int = 1
+    structured_memory: OperationalMemoryRecord | None = None
     confirmed_at: datetime
     model_config = ConfigDict(from_attributes=True)
+
+
+class IncidentOutcomeCorrection(BaseModel):
+    root_cause: str = Field(min_length=5, max_length=10000)
+    remediation: str = Field(min_length=3, max_length=10000)
+    outcome: str = Field(min_length=3, max_length=5000)
+    lessons: str = Field(default="", max_length=10000)
+    change_reason: str = Field(min_length=8, max_length=1000)
+
+    @field_validator("change_reason")
+    @classmethod
+    def correction_reason_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 8:
+            raise ValueError("A meaningful correction reason is required")
+        return value
+
+
+class MemoryConflictResolution(BaseModel):
+    resolution_note: str = Field(min_length=8, max_length=2000)
+    selected_outcome_id: UUID | None = None
+    request_reverification: bool = False
+
+    @field_validator("resolution_note")
+    @classmethod
+    def resolution_note_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 8:
+            raise ValueError("A meaningful resolution note is required")
+        return value
+
+
+class RemediationEffectivenessCreate(BaseModel):
+    remediation_id: UUID
+    incident_id: UUID
+    component_id: UUID
+    applied_at: datetime
+    before_metrics: dict[str, Any] = Field(default_factory=dict)
+    after_metrics: dict[str, Any] = Field(default_factory=dict)
+    evidence_ids: list[UUID] = Field(default_factory=list, max_length=100)
+    recovery_status: Literal["recovered", "not_recovered", "unknown"] = "unknown"
+    recurred_at: datetime | None = None
+    time_to_recovery_seconds: int | None = Field(default=None, ge=0)
+
+    @field_validator("applied_at", "recurred_at")
+    @classmethod
+    def effectiveness_timestamps_are_aware(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("Timestamps must include a timezone")
+        return value
+
+
+class RemediationEffectivenessResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    remediation_id: UUID
+    incident_id: UUID
+    component_id: UUID
+    applied_at: datetime
+    verified_at: datetime | None
+    verification_method: str | None
+    review_note: str | None
+    evidence_ids: list[UUID]
+    before_metrics: dict[str, Any]
+    after_metrics: dict[str, Any]
+    recovery_status: str
+    recurred_at: datetime | None
+    recurrence_window_days: int = 30
+    recurrence_observed_through: datetime | None = None
+    recurrence_evidence_ids: list[UUID] = Field(default_factory=list)
+    recurrence_reviewed_by: UUID | None = None
+    recurrence_reviewed_at: datetime | None = None
+    time_to_recovery_seconds: int | None
+    effectiveness: str
+    model_config = ConfigDict(from_attributes=True)
+
+
+class RemediationEffectivenessReview(BaseModel):
+    effectiveness: Literal["effective", "partially_effective", "ineffective", "regressed"]
+    evidence_ids: list[UUID] = Field(min_length=1, max_length=100)
+    review_note: str = Field(min_length=8, max_length=2000)
+
+    @field_validator("review_note")
+    @classmethod
+    def review_note_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 8:
+            raise ValueError("A meaningful evidence review note is required")
+        return value
+
+
+class RemediationRecurrenceObservation(BaseModel):
+    observed_through: datetime
+    recurrence_incident_id: UUID | None = None
+    evidence_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+    @field_validator("observed_through")
+    @classmethod
+    def observation_timestamp_is_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Timestamps must include a timezone")
+        return value
 
 
 class ComponentCreate(BaseModel):

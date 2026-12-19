@@ -433,7 +433,7 @@ class IncidentOutcome(Base):
     __table_args__ = (
         UniqueConstraint("organization_id", "incident_id", name="uq_outcome_org_incident"),
         Index("ix_outcomes_org_confirmed", "organization_id", "confirmed_at"),
-        CheckConstraint("memory_status IN ('pending','retained','not_configured','failed')", name="ck_outcome_memory_status"),
+        CheckConstraint("memory_status IN ('pending','processing','retained','not_configured','failed')", name="ck_outcome_memory_status"),
     )
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
@@ -448,5 +448,98 @@ class IncidentOutcome(Base):
     memory_status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
     memory_id: Mapped[str | None] = mapped_column(String(300))
     memory_error: Mapped[str | None] = mapped_column(String(1000))
+    memory_attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    memory_next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    memory_processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    memory_updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("clock_timestamp()"), onupdate=func.now(), nullable=False,
+    )
+    memory_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    structured_memory: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)
     memory_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class IncidentOutcomeVersion(Base):
+    """Append-only snapshots of corrections to confirmed operational memory."""
+    __tablename__ = "incident_outcome_versions"
+    __table_args__ = (
+        UniqueConstraint("outcome_id", "version", name="uq_outcome_memory_version"),
+        Index("ix_outcome_versions_scope", "organization_id", "project_id", "created_at"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    outcome_id: Mapped[UUID] = mapped_column(ForeignKey("incident_outcomes.id", ondelete="CASCADE"), nullable=False)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    snapshot: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    change_reason: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)
+
+
+class MemoryConflict(Base):
+    """Auditable deterministic Memory Critic findings awaiting human resolution."""
+    __tablename__ = "memory_conflicts"
+    __table_args__ = (
+        CheckConstraint("status IN ('open','resolved','reverification_requested')", name="ck_memory_conflict_status"),
+        UniqueConstraint("organization_id", "project_id", "fingerprint", name="uq_memory_conflict_fingerprint"),
+        Index("ix_memory_conflicts_scope_status", "organization_id", "project_id", "status", "created_at"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    conflict_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    memory_ids: Mapped[list] = mapped_column(JSONB, nullable=False)
+    finding: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(40), nullable=False, default="open", server_default="open")
+    resolution_note: Mapped[str | None] = mapped_column(Text)
+    selected_outcome_id: Mapped[UUID | None] = mapped_column(ForeignKey("incident_outcomes.id", ondelete="SET NULL"))
+    reviewed_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), onupdate=func.now(), nullable=False)
+
+
+class RemediationEffectiveness(Base):
+    """Human-recorded execution plus evidence-backed remediation outcome."""
+    __tablename__ = "remediation_effectiveness"
+    __table_args__ = (
+        CheckConstraint("effectiveness IN ('unverified','effective','partially_effective','ineffective','regressed')",
+                        name="ck_remediation_effectiveness_class"),
+        CheckConstraint("recovery_status IN ('unverified','recovered','not_recovered','unknown')",
+                        name="ck_remediation_recovery_status"),
+        CheckConstraint(
+            "effectiveness = 'unverified' OR (verified_at IS NOT NULL AND verified_by IS NOT NULL "
+            "AND review_note IS NOT NULL AND length(btrim(review_note)) >= 8 "
+            "AND jsonb_typeof(evidence_ids) = 'array' AND jsonb_array_length(evidence_ids) > 0)",
+            name="ck_remediation_effectiveness_review_provenance",
+        ),
+        Index("ix_remediation_effectiveness_scope", "organization_id", "project_id", "applied_at"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    remediation_id: Mapped[UUID] = mapped_column(ForeignKey("remediations.id", ondelete="RESTRICT"), nullable=False)
+    incident_id: Mapped[UUID] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False)
+    component_id: Mapped[UUID] = mapped_column(ForeignKey("components.id", ondelete="RESTRICT"), nullable=False)
+    recorded_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    verified_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verification_method: Mapped[str | None] = mapped_column(String(100))
+    review_note: Mapped[str | None] = mapped_column(Text)
+    evidence_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    before_metrics: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
+    after_metrics: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
+    recovery_status: Mapped[str] = mapped_column(String(40), nullable=False, default="unverified", server_default="unverified")
+    recurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recurrence_window_days: Mapped[int] = mapped_column(Integer, nullable=False, default=30, server_default="30")
+    recurrence_observed_through: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recurrence_evidence_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    recurrence_reviewed_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    recurrence_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    time_to_recovery_seconds: Mapped[int | None] = mapped_column(Integer)
+    effectiveness: Mapped[str] = mapped_column(String(40), nullable=False, default="unverified", server_default="unverified")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("clock_timestamp()"), nullable=False)

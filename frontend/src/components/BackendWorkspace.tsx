@@ -5,9 +5,10 @@ import { ArchitectureDependencyGraph, IncidentTrendChart, InvestigationTimeline,
 import { SreAnalyticsDashboard } from '@/components/SreAnalyticsDashboard'
 import { ServiceObservabilityWorkspace } from '@/components/ServiceObservabilityWorkspace'
 import { IncidentWorkspacePanel } from '@/components/IncidentWorkspacePanel'
+import { MemoryExplorer } from '@/components/MemoryExplorer'
 
 type Session = { token: string; organizationSlug: string; email: string }
-type Page = 'Overview' | 'Projects' | 'Incidents' | 'Alerts' | 'Follow-ups' | 'Services' | 'Architecture' | 'Evidence' | 'Telemetry' | 'Investigations' | 'Experience memory' | 'Post-mortems' | 'Reports' | 'Team & settings'
+type Page = 'Overview' | 'Projects' | 'Incidents' | 'Alerts' | 'Follow-ups' | 'Services' | 'Architecture' | 'Evidence' | 'Telemetry' | 'Investigations' | 'Experience memory' | 'Memory Explorer' | 'Post-mortems' | 'Reports' | 'Team & settings'
 type Evidence = { id: string; component_id: string | null; incident_id: string | null; provider: string; source_ref: string; evidence_type: string; payload: Record<string, unknown>; observed_at: string; authority: string; source_kind: string; verified_at: string | null; environment: string | null; region: string | null }
 type Outcome = { id: string; incident_id: string; component_id: string; root_cause: string; remediation: string; outcome: string; lessons: string; memory_status: string; memory_error: string | null; confirmed_at: string }
 type AlertRecord = { id: string; incident_id: string | null; component_id: string; external_id: string; title: string; description: string; severity: string; status: string; occurrence_count: number; provider: string; last_seen_at: string }
@@ -23,7 +24,7 @@ const NAV: Array<{ name: Page; icon: typeof Activity }> = [
   { name: 'Overview', icon: Gauge }, { name: 'Projects', icon: FolderKanban }, { name: 'Incidents', icon: Siren }, { name: 'Alerts', icon: Bell },
   { name: 'Follow-ups', icon: CheckCircle2 }, { name: 'Services', icon: Boxes }, { name: 'Architecture', icon: Network },
   { name: 'Evidence', icon: ShieldCheck }, { name: 'Telemetry', icon: Radio }, { name: 'Investigations', icon: Workflow },
-  { name: 'Experience memory', icon: Brain }, { name: 'Post-mortems', icon: FileText },
+  { name: 'Experience memory', icon: Brain }, { name: 'Memory Explorer', icon: Brain }, { name: 'Post-mortems', icon: FileText },
   { name: 'Reports', icon: ScrollText }, { name: 'Team & settings', icon: Users },
 ]
 function storedSession(): Session | null { try { const raw = sessionStorage.getItem(SESSION_KEY); return raw ? JSON.parse(raw) as Session : null } catch { return null } }
@@ -88,7 +89,7 @@ export function BackendWorkspace() {
     ? projectComponents.some(c => c.id === x.component_id)
     : Boolean(x.incident_id && projectIncidentIds.has(x.incident_id)))
   const visibleEvidence = projectEvidence.filter(item =>
-    `${item.provider} ${item.source_ref} ${item.evidence_type} ${item.authority}`
+    `${item.id} ${item.provider} ${item.source_ref} ${item.evidence_type} ${item.authority}`
       .toLowerCase().includes(evidenceFilter.trim().toLowerCase()))
 
   const refresh = useCallback(async (token: string, quiet = false) => {
@@ -255,6 +256,7 @@ export function BackendWorkspace() {
   {searchOpen&&<div className="tl-search-layer" onMouseDown={e=>{if(e.target===e.currentTarget)setSearchOpen(false)}}><section className="tl-search-popover" role="dialog" aria-label="Workspace search"><div className="tl-search-title"><b>Search workspace</b><button aria-label="Close search" onClick={()=>setSearchOpen(false)}><X size={15}/></button></div><input autoFocus value={globalSearch} onChange={e=>setGlobalSearch(e.target.value)} placeholder="Search incidents and services" aria-label="Search incidents and services"/><div className="tl-search-results">{searchIncidents.map(i=><button key={i.id} onClick={()=>{setIncidentId(i.id);setPage('Incidents');setSearchOpen(false)}}><Siren size={14}/><span><b>{i.title}</b><small>Incident · {i.status}</small></span></button>)}{searchServices.map(c=><button key={c.id} onClick={()=>{setComponentId(c.id);setPage('Services');setSearchOpen(false)}}><Boxes size={14}/><span><b>{c.name}</b><small>Service · {c.environment}</small></span></button>)}{searchTerm&&!searchIncidents.length&&!searchServices.length&&<div className="tl-search-empty">No matching incidents or services in this project.</div>}{!searchTerm&&<div className="tl-search-empty">Search persisted project incidents and services. Press Esc to close.</div>}</div></section></div>}
   {(busy||error||notice)&&<div className="tl-feedback">{busy&&<div className="tl-loading" role="status">Working…</div>}{notice&&<div className="tl-notice" role="status">{notice}</div>}{error&&<div className="tl-error" role="alert">{error}</div>}</div>}
   {activeProject&&page==='Experience memory'&&<MemoryRecallFlow query={query} status={memoryStatus} returnedCount={memories.length}/>}
+  {activeProject&&page==='Memory Explorer'&&session&&<MemoryExplorer key={activeProject.id} token={session.token} projectId={activeProject.id} components={projectComponents} incidents={projectIncidents} canWrite={profile?.role==='admin'||activeProject.membership_role==='project_admin'||activeProject.membership_role==='engineer'} canAdmin={profile?.role==='admin'||activeProject.membership_role==='project_admin'} onEvidenceClick={id=>{setEvidenceFilter(id);setPage('Evidence')}}/>}
   {page==='Projects'&&<>
     <div className="tl-section-intro"><div><h2>Project management</h2><p>Projects listed here are limited to the authenticated organization and the memberships returned by the API.</p></div></div>
     <AppCard><label className="tl-label">Search accessible projects<input aria-label="Search projects" value={projectSearch} onChange={e=>setProjectSearch(e.target.value)} placeholder="Search by project name or slug"/></label>
