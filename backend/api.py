@@ -351,6 +351,13 @@ def remove_project_member(project_id: UUID, member_user_id: UUID, user: User = D
              status_code=201, tags=["team"])
 def create_project_invitation(project_id: UUID, payload: ProjectInvitationCreate,
                               user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    # Serialize invitation creation per project so concurrent requests cannot both
+    # pass the active-invitation check for the same email.
+    project = db.scalar(select(Project).where(
+        Project.id == project_id, Project.organization_id == user.organization_id,
+    ).with_for_update())
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
     require_project_role(db, user, project_id, "project_admin")
     if payload.project_id != project_id:
         raise HTTPException(status_code=422, detail="Invitation project does not match route")
