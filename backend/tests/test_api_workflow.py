@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -522,3 +523,151 @@ def test_alert_key_listing_never_discloses_secret_and_revoked_key_is_rejected(po
         "title": "Test alert", "severity": "warning",
     })
     assert rejected.status_code == 401
+
+
+def test_project_analytics_uses_scoped_authoritative_otlp_and_keeps_synthetic_separate(postgres_api) -> None:
+    client, _ = postgres_api
+    suffix = uuid4().hex[:10]
+    slug, email, password = f"analytics-{suffix}", f"analytics-{suffix}@example.com", "a-long-analytics-password"
+    assert client.post("/api/v1/auth/register", json={
+        "organization_name": "Analytics", "organization_slug": slug,
+        "email": email, "password": password,
+    }).status_code == 201
+    token = client.post("/api/v1/auth/login", json={
+        "organization_slug": slug, "email": email, "password": password,
+    }).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    project = client.post("/api/v1/projects", headers=headers, json={
+        "name": "Analytics Project", "slug": "analytics-project",
+    }).json()
+    component = client.post("/api/v1/components", headers=headers, json={
+        "project_id": project["id"], "external_id": "api", "name": "API",
+        "kind": "service", "environment": "staging", "region": "region-a",
+    }).json()
+    prod_credential = client.post("/api/v1/otlp-ingest-credentials", headers=headers, json={
+        "project_id": project["id"], "name": "prod-collector", "trust_classification": "production",
+        "trust_review_note": "Reviewed production API telemetry source.",
+    }).json()
+    synthetic_credential = client.post("/api/v1/otlp-ingest-credentials", headers=headers, json={
+        "project_id": project["id"], "name": "lab-collector", "trust_classification": "synthetic_lab",
+    }).json()
+    observed = datetime.now(timezone.utc) - timedelta(seconds=20)
+    start_ns = int(observed.timestamp() * 1_000_000_000)
+    end_ns = start_ns + 25_000_000
+
+    def resource(synthetic: bool = False) -> dict:
+        attributes = [
+            {"key": "service.name", "value": {"stringValue": "api"}},
+            {"key": "deployment.environment.name", "value": {"stringValue": "staging"}},
+            {"key": "cloud.region", "value": {"stringValue": "region-a"}},
+        ]
+        if synthetic:
+            attributes.append({"key": "tracelens.synthetic", "value": {"boolValue": True}})
+        return {"attributes": attributes}
+
+    def span_payload(marked: bool = False) -> dict:
+        return {"resourceSpans": [{"resource": resource(marked), "scopeSpans": [{
+            "spans": [{"traceId": uuid4().hex, "spanId": uuid4().hex[:16],
+                       "startTimeUnixNano": str(start_ns), "endTimeUnixNano": str(end_ns),
+                       "status": {"code": 2 if not marked else 1}}],
+        }]}]}
+    prod_headers = {"Authorization": f"Bearer {prod_credential['credential']}"}
+    synthetic_headers = {"Authorization": f"Bearer {synthetic_credential['credential']}"}
+    assert client.post("/api/v1/otlp/v1/traces", headers=prod_headers,
+                       json=span_payload()).status_code == 200
+    metric_payload = {"resourceMetrics": [{"resource": resource(), "scopeMetrics": [{"metrics": [{
+        "name": "http.server.request.count", "sum": {"dataPoints": [{
+            "timeUnixNano": str(start_ns), "asInt": "7",
+        }]},
+    }]}]}]}
+    assert client.post("/api/v1/otlp/v1/metrics", headers=prod_headers,
+                       json=metric_payload).status_code == 200
+    log_payload = {"resourceLogs": [{"resource": resource(), "scopeLogs": [{"logRecords": [{
+        "timeUnixNano": str(start_ns), "severityText": "ERROR", "body": {"stringValue": "timeout"},
+    }]}]}]}
+    assert client.post("/api/v1/otlp/v1/logs", headers=prod_headers,
+                       json=log_payload).status_code == 200
+    assert client.post("/api/v1/otlp/v1/traces", headers=synthetic_headers,
+                       json=span_payload(True)).status_code == 200
+
+    start, end = (observed - timedelta(minutes=1)).isoformat(), (observed + timedelta(minutes=1)).isoformat()
+    url = f"/api/v1/projects/{project['id']}/analytics"
+    production = client.get(url, headers=headers, params={
+        "start": start, "end": end, "service_id": component["id"],
+        "environment": "staging", "region": "region-a", "classification": "production",
+    })
+    assert production.status_code == 200, production.text
+    body = production.json()
+    assert body["summary"]["traces"] == 1
+    assert body["summary"]["metric_points"] == 1
+    assert body["summary"]["logs"] == 1
+    assert body["summary"]["error_rate"] == 1.0
+    assert round(body["summary"]["span_p95_ms"], 1) == 25.0
+    assert body["logs_by_severity"] == {"error": 1}
+    assert body["classification"] == "production" and body["authority"] == "authoritative"
+    assert body["services"][0]["health"] == "healthy"
+    assert "availability" not in body["summary"]
+    assert any(value == 7 for point in body["series"]
+               for key, value in point["metrics"].items()
+               if key.endswith("· http.server.request.count"))
+
+    synthetic = client.get(url, headers=headers, params={
+        "start": start, "end": end, "service_id": component["id"], "classification": "synthetic",
+    })
+    assert synthetic.status_code == 200
+    assert synthetic.json()["summary"]["traces"] == 1
+    assert synthetic.json()["classification"] == "synthetic"
+    assert synthetic.json()["authority"] == "synthetic"
+    assert client.get(url, params={"start": start, "end": end}).status_code == 401
+    assert client.get(url, headers=headers, params={"start": end, "end": start}).status_code == 422
+    assert client.get(url, headers=headers, params={
+        "start": (observed - timedelta(days=9)).isoformat(), "end": end,
+    }).status_code == 422
+    assert client.get(url, headers=headers, params={
+        "start": start, "end": end, "service_id": str(uuid4()),
+    }).status_code == 404
+    foreign_slug = f"foreign-{suffix}"
+    assert client.post("/api/v1/auth/register", json={
+        "organization_name": "Foreign", "organization_slug": foreign_slug,
+        "email": f"foreign-{suffix}@example.com", "password": password,
+    }).status_code == 201
+    foreign_token = client.post("/api/v1/auth/login", json={
+        "organization_slug": foreign_slug, "email": f"foreign-{suffix}@example.com",
+        "password": password,
+    }).json()["access_token"]
+    denied = client.get(url, headers={"Authorization": f"Bearer {foreign_token}"},
+                        params={"start": start, "end": end})
+    assert denied.status_code in (403, 404)
+    assert "orders-api" not in denied.text
+
+
+def test_incident_workspace_is_project_scoped_and_returns_saved_provenance(postgres_api) -> None:
+    client, _ = postgres_api
+    suffix = uuid4().hex[:10]
+    slug, email, password = f"incident-ws-{suffix}", f"incident-ws-{suffix}@example.com", "a-long-incident-workspace-password"
+    client.post("/api/v1/auth/register", json={"organization_name": "Incident", "organization_slug": slug,
+        "email": email, "password": password})
+    token = client.post("/api/v1/auth/login", json={"organization_slug": slug, "email": email,
+        "password": password}).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    project = client.post("/api/v1/projects", headers=headers, json={"name": "Project", "slug": "project"}).json()
+    incident = client.post("/api/v1/incidents", headers=headers, json={
+        "project_id": project["id"], "title": "Workspace incident", "description": "Investigate safely",
+    }).json()
+    component = client.post("/api/v1/components", headers=headers, json={
+        "project_id": project["id"], "external_id": "api", "name": "API", "kind": "service",
+        "environment": "test",
+    }).json()
+    evidence = client.post("/api/v1/evidence", headers=headers, json={
+        "incident_id": incident["id"], "component_id": component["id"], "provider": "review",
+        "source_ref": "review://evidence-1", "evidence_type": "configuration",
+        "payload": {"setting": "pool"}, "observed_at": datetime.now(timezone.utc).isoformat(),
+        "authority": "unverified", "environment": "test",
+    }).json()
+    workspace = client.get(f"/api/v1/incidents/{incident['id']}/workspace", headers=headers)
+    assert workspace.status_code == 200, workspace.text
+    assert workspace.json()["affected_services"][0]["id"] == component["id"]
+    assert workspace.json()["evidence"][0]["id"] == evidence["id"]
+    assert workspace.json()["evidence"][0]["authority"] == "unverified"
+    assert workspace.json()["timeline"][0]["type"] == "incident_occurred"
+    assert client.get(f"/api/v1/incidents/{incident['id']}/workspace").status_code == 401
