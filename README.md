@@ -14,7 +14,7 @@ flowchart LR
   OT[OTel / Prometheus / Tempo / Loki] --> API
 ```
 
-**Fast judge path:** [TraceLens E2E Lab](examples/tracelens-e2e-lab/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Testing](docs/TESTING.md) · [Security](docs/SECURITY.md) · [CI](.github/workflows/ci.yml)
+**Fast judge path:** [TraceLens E2E Lab](examples/tracelens-e2e-lab/README.md) · [Observability analytics](docs/OBSERVABILITY_ANALYTICS.md) · [Architecture](docs/ARCHITECTURE.md) · [Testing](docs/TESTING.md) · [Security](docs/SECURITY.md) · [CI](.github/workflows/ci.yml)
 
 For an independent sample application that integrates with the existing product API, see [TraceLens E2E Lab](examples/tracelens-e2e-lab/README.md). It uses an isolated PostgreSQL/PgBouncer stack and never copies the TraceLens backend or frontend.
 

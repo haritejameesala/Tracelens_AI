@@ -32,6 +32,19 @@ class OrganizationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class OrganizationUpdate(BaseModel):
+    name: str = Field(min_length=2, max_length=200)
+    slug: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Organization name cannot be blank")
+        return value
+
+
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     slug: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=100)
@@ -71,6 +84,23 @@ class ProjectInvitationResponse(BaseModel):
     expires_at: datetime
 
 
+class ProjectInvitationSummary(BaseModel):
+    id: UUID
+    organization_id: UUID
+    project_id: UUID
+    email: EmailStr
+    role: str
+    expires_at: datetime
+    accepted_at: datetime | None
+    revoked_at: datetime | None
+    created_at: datetime
+    status: Literal["pending", "accepted", "expired", "revoked"]
+
+
+class ProjectMembershipUpdate(BaseModel):
+    role: Literal["project_admin", "engineer", "viewer"]
+
+
 class ProjectInvitationAccept(BaseModel):
     invitation_token: str = Field(min_length=32, max_length=128)
     password: str = Field(min_length=12, max_length=128)
@@ -81,6 +111,14 @@ class ProjectMembershipResponse(BaseModel):
     email: EmailStr
     project_id: UUID
     role: str
+    project_name: str | None = None
+
+
+class OrganizationMemberResponse(BaseModel):
+    user_id: UUID
+    email: EmailStr
+    organization_role: str
+    project_memberships: list[ProjectMembershipResponse]
 
 
 class AlertIngestKeyCreate(BaseModel):
@@ -94,6 +132,16 @@ class AlertIngestKeyResponse(BaseModel):
     name: str
     ingest_key: str
     created_at: datetime
+
+
+class AlertIngestKeySummary(BaseModel):
+    id: UUID
+    project_id: UUID
+    name: str
+    created_at: datetime
+    created_by: UUID | None
+    revoked_at: datetime | None
+    status: Literal["active", "revoked"]
 
 
 class OTLPIngestCredentialCreate(BaseModel):
