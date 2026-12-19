@@ -8,7 +8,7 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import exists, func, literal_column, select
+from sqlalchemy import exists, func, literal_column, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -24,8 +24,10 @@ from backend.models import (
     FollowUp,
     Incident,
     IncidentOutcome,
+    IncidentOutcomeVersion,
     InvestigationJob,
     InvestigationRun,
+    MemoryConflict,
     OperationalAssumption,
     Organization,
     OTLPIngestCredential,
@@ -34,6 +36,7 @@ from backend.models import (
     ProjectInvitation,
     ProjectMembership,
     Remediation,
+    RemediationEffectiveness,
     User,
     VerificationResult,
 )
@@ -58,6 +61,7 @@ from backend.schemas import (
     FollowUpResponse,
     FollowUpUpdate,
     IncidentCreate,
+    IncidentOutcomeCorrection,
     IncidentOutcomeCreate,
     IncidentOutcomeResponse,
     IncidentResponse,
@@ -65,6 +69,7 @@ from backend.schemas import (
     InvestigationJobResponse,
     InvestigationResponse,
     LoginRequest,
+    MemoryConflictResolution,
     OrganizationMemberResponse,
     OrganizationResponse,
     OrganizationUpdate,
@@ -83,6 +88,10 @@ from backend.schemas import (
     ProjectUpdate,
     RegisterRequest,
     RemediationCreate,
+    RemediationEffectivenessCreate,
+    RemediationEffectivenessResponse,
+    RemediationEffectivenessReview,
+    RemediationRecurrenceObservation,
     RemediationResponse,
     SimulationInvestigationCreate,
     TokenResponse,
@@ -107,6 +116,9 @@ from backend.services.authorization import project_role, require_project_role, v
 from backend.services.evidence import record_untrusted_evidence
 from backend.services.experience_memory import retain_outcome
 from backend.services.investigation import run_investigation
+from backend.services.memory_critic import detect_memory_conflicts
+from backend.services.memory_retention import retain_confirmed_outcome
+from backend.services.operational_memory import build_confirmed_memory
 from backend.services.simulation import run_controlled_adversarial
 from backend.services.telemetry import query_component_telemetry
 from backend.services.verifier import verify_remediation
@@ -981,43 +993,8 @@ def incident_workspace(incident_id: UUID, user: User = Depends(current_user),
 
 
 def _retain_outcome(db: Session, record: IncidentOutcome) -> None:
-    """Attempt external retention after local commit; never lose confirmed resolution."""
-    from datetime import datetime, timezone
-
-    from backend.config import get_settings
-
-    if not get_settings().hindsight_api_key:
-        record.memory_status = "not_configured"
-        record.memory_error = None
-        record.memory_attempted_at = datetime.now(timezone.utc)
-        db.commit()
-        return
-    incident = db.get(Incident, record.incident_id)
-    component = db.get(Component, record.component_id)
-    content = json.dumps({
-        "record_type": "confirmed_incident_experience", "outcome_id": str(record.id),
-        "organization_id": str(record.organization_id), "project_id": str(record.project_id),
-        "incident_id": str(record.incident_id), "component_id": str(record.component_id),
-        "component": component.external_id if component else None,
-        "environment": component.environment if component else None,
-        "incident": incident.title if incident else None,
-        "root_cause": record.root_cause, "remediation": record.remediation,
-        "outcome": record.outcome, "lessons": record.lessons,
-        "confirmed_at": record.confirmed_at.isoformat(),
-        "assumptions": [], "assumptions_note": "No assumptions inferred from incident narrative.",
-        "provenance": {"source": "postgresql_incident_outcome", "outcome_id": str(record.id)},
-    }, sort_keys=True)
-    try:
-        record.memory_id = retain_outcome(record.organization_id, content,
-                                          document_id=record.id, project_id=record.project_id)
-        record.memory_status = "retained"
-        record.memory_error = None
-    except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as exc:  # provider failure is visible and retryable
-        logger.warning("Hindsight outcome retention failed", extra={"outcome_id": str(record.id), "error": str(exc)[:300]})
-        record.memory_status = "failed"
-        record.memory_error = str(exc)[:1000]
-    record.memory_attempted_at = datetime.now(timezone.utc)
-    db.commit()
+    """Persist the job state locally and retain asynchronously/retryably in the worker."""
+    retain_confirmed_outcome(db, record, retain_fn=retain_outcome)
 
 
 @router.post("/incidents/{incident_id}/resolve", response_model=IncidentOutcomeResponse,
@@ -1048,6 +1025,15 @@ def resolve_incident(incident_id: UUID, payload: IncidentOutcomeCreate,
     incident.status = "resolved"
     db.add(record)
     try:
+        db.flush()
+        record.structured_memory = build_confirmed_memory(db, record)
+        db.add(IncidentOutcomeVersion(
+            outcome_id=record.id, organization_id=record.organization_id,
+            project_id=record.project_id, version=record.memory_version,
+            snapshot=record.structured_memory,
+            change_reason="Initial engineer-confirmed incident outcome",
+            actor_user_id=user.id,
+        ))
         db.commit()
         db.refresh(record)
     except IntegrityError as exc:
@@ -1066,6 +1052,523 @@ def list_outcomes(user: User = Depends(current_user), db: Session = Depends(get_
     ).order_by(IncidentOutcome.confirmed_at.desc()).limit(200)))
 
 
+@router.get("/memory/overview", tags=["memory"])
+def memory_overview(project_id: UUID, user: User = Depends(current_user),
+                    db: Session = Depends(get_db)) -> dict:
+    require_project_role(db, user, project_id, "viewer")
+    memory_counts = dict(db.execute(select(IncidentOutcome.memory_status, func.count()).where(
+        IncidentOutcome.organization_id == user.organization_id,
+        IncidentOutcome.project_id == project_id,
+    ).group_by(IncidentOutcome.memory_status)).all())
+    conflict_counts = dict(db.execute(select(MemoryConflict.status, func.count()).where(
+        MemoryConflict.organization_id == user.organization_id,
+        MemoryConflict.project_id == project_id,
+    ).group_by(MemoryConflict.status)).all())
+    effect_counts = dict(db.execute(select(RemediationEffectiveness.effectiveness, func.count()).where(
+        RemediationEffectiveness.organization_id == user.organization_id,
+        RemediationEffectiveness.project_id == project_id,
+    ).group_by(RemediationEffectiveness.effectiveness)).all())
+    verified_count = sum(count for classification, count in effect_counts.items()
+                         if classification != "unverified")
+    measured_recovery = db.scalar(select(func.avg(RemediationEffectiveness.time_to_recovery_seconds)).where(
+        RemediationEffectiveness.organization_id == user.organization_id,
+        RemediationEffectiveness.project_id == project_id,
+        RemediationEffectiveness.effectiveness != "unverified",
+        RemediationEffectiveness.time_to_recovery_seconds.is_not(None),
+    ))
+    effectiveness_total = sum(effect_counts.values())
+    verified_effect_rows = list(db.execute(select(
+        RemediationEffectiveness.effectiveness, RemediationEffectiveness.component_id,
+        RemediationEffectiveness.applied_at, RemediationEffectiveness.recurred_at,
+        RemediationEffectiveness.recurrence_window_days,
+        RemediationEffectiveness.recurrence_observed_through,
+        RemediationEffectiveness.recurrence_evidence_ids,
+        RemediationEffectiveness.time_to_recovery_seconds,
+        Component.name,
+    ).join(Component, Component.id == RemediationEffectiveness.component_id).where(
+        RemediationEffectiveness.organization_id == user.organization_id,
+        RemediationEffectiveness.project_id == project_id,
+        RemediationEffectiveness.effectiveness != "unverified",
+    )))
+    effective_by_type: dict[str, int] = {}
+    effective_by_component: dict[str, dict[str, int]] = {}
+    recovery_buckets = {"<5m": 0, "5-30m": 0, "30-60m": 0, ">=60m": 0}
+    recurrence_observed = recurrence_positive = 0
+    now = datetime.now(timezone.utc)
+    for row in verified_effect_rows:
+        classification = row.effectiveness
+        effective_by_type[classification] = effective_by_type.get(classification, 0) + 1
+        component_counts_for_effect = effective_by_component.setdefault(row.name, {})
+        component_counts_for_effect[classification] = component_counts_for_effect.get(classification, 0) + 1
+        if row.time_to_recovery_seconds is not None:
+            seconds = row.time_to_recovery_seconds
+            bucket = "<5m" if seconds < 300 else "5-30m" if seconds < 1800 else "30-60m" if seconds < 3600 else ">=60m"
+            recovery_buckets[bucket] += 1
+        window_end = row.applied_at + timedelta(days=row.recurrence_window_days)
+        has_recurrence_evidence = bool(row.recurrence_evidence_ids)
+        recurrence_proven = bool(
+            has_recurrence_evidence and row.recurred_at is not None
+            and row.applied_at <= row.recurred_at <= window_end
+            and row.recurrence_observed_through is not None
+            and row.recurrence_observed_through <= now
+        )
+        observation_complete = bool(
+            has_recurrence_evidence and row.recurred_at is None
+            and row.recurrence_observed_through is not None
+            and row.recurrence_observed_through >= window_end
+            and row.recurrence_observed_through <= now
+        )
+        if recurrence_proven or observation_complete:
+            recurrence_observed += 1
+            recurrence_positive += int(recurrence_proven)
+    chart_rows = list(db.execute(select(
+        IncidentOutcome.confirmed_at, IncidentOutcome.memory_status,
+        IncidentOutcome.structured_memory, Component.environment, Component.name,
+    ).join(Component, Component.id == IncidentOutcome.component_id).where(
+        IncidentOutcome.organization_id == user.organization_id,
+        IncidentOutcome.project_id == project_id,
+    ).order_by(IncidentOutcome.confirmed_at)))
+    timeline: dict[str, int] = {}
+    environment_counts: dict[str, int] = {}
+    component_counts: dict[str, int] = {}
+    record_type_counts: dict[str, int] = {}
+    retention_timeline: dict[str, dict[str, int]] = {}
+    for confirmed_at, memory_status, structured, environment, component_name in chart_rows:
+        month = confirmed_at.strftime("%Y-%m")
+        timeline[month] = timeline.get(month, 0) + 1
+        retention_timeline.setdefault(month, {})[memory_status] = (
+            retention_timeline.setdefault(month, {}).get(memory_status, 0) + 1)
+        environment_counts[environment or "unknown"] = environment_counts.get(environment or "unknown", 0) + 1
+        component_counts[component_name or "unknown"] = component_counts.get(component_name or "unknown", 0) + 1
+        record_type = (structured or {}).get("record_type", "unknown")
+        record_type_counts[record_type] = record_type_counts.get(record_type, 0) + 1
+    return {
+        "project_id": str(project_id),
+        "memories": {status: memory_counts.get(status, 0)
+                     for status in ("pending", "processing", "retained", "failed", "not_configured")},
+        "total_confirmed_outcomes": sum(memory_counts.values()),
+        "analytics": {"timeline": [{"period": key, "count": value} for key, value in sorted(timeline.items())],
+                      "by_environment": environment_counts, "by_component": component_counts,
+                      "by_record_type": record_type_counts,
+                      "retention_timeline": [{"period": period, **counts}
+                                             for period, counts in sorted(retention_timeline.items())],
+                      "confidence": None},
+        "open_conflicts": conflict_counts.get("open", 0),
+        "resolved_conflicts": conflict_counts.get("resolved", 0),
+        "remediation": {
+            "records": effectiveness_total,
+            "verified_records": verified_count,
+            "effective": effect_counts.get("effective", 0),
+            "partially_effective": effect_counts.get("partially_effective", 0),
+            "ineffective": effect_counts.get("ineffective", 0),
+            "regressed": effect_counts.get("regressed", 0),
+            "effectiveness_rate": (effect_counts.get("effective", 0) / verified_count
+                                   if verified_count else None),
+            # A null recurrence timestamp cannot distinguish "not recurred" from
+            # "not observed long enough", so no rate is claimed without a window.
+            "recurrence_rate": (recurrence_positive / recurrence_observed if recurrence_observed else None),
+            "recurrence_window_days": 30,
+            "mean_time_to_recovery_seconds": float(measured_recovery) if measured_recovery is not None else None,
+            "analytics": {"effectiveness_by_type": effective_by_type,
+                          "effectiveness_by_component": effective_by_component,
+                          "recovery_time_distribution": recovery_buckets,
+                          "recurrence_observed_records": recurrence_observed},
+        },
+    }
+
+
+@router.get("/memory/library", response_model=list[IncidentOutcomeResponse], tags=["memory"])
+def memory_library(project_id: UUID, query: str | None = Query(default=None, max_length=200),
+                   environment: str | None = Query(default=None, max_length=100),
+                   component_id: UUID | None = None, status: str | None = None,
+                   sort_by: str = "confirmed_at", sort_order: str = "desc",
+                   offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100),
+                   user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[IncidentOutcome]:
+    require_project_role(db, user, project_id, "viewer")
+    stmt = select(IncidentOutcome).join(Component, Component.id == IncidentOutcome.component_id).where(
+        IncidentOutcome.organization_id == user.organization_id,
+        IncidentOutcome.project_id == project_id,
+    )
+    if environment:
+        stmt = stmt.where(Component.environment == environment)
+    if component_id:
+        stmt = stmt.where(IncidentOutcome.component_id == component_id)
+    if status:
+        if status not in {"pending", "processing", "retained", "failed", "not_configured"}:
+            raise HTTPException(status_code=422, detail="Unsupported memory status")
+        stmt = stmt.where(IncidentOutcome.memory_status == status)
+    if query:
+        term = f"%{query.strip()}%"
+        stmt = stmt.where(or_(IncidentOutcome.root_cause.ilike(term),
+                              IncidentOutcome.remediation.ilike(term),
+                              IncidentOutcome.outcome.ilike(term),
+                              IncidentOutcome.lessons.ilike(term)))
+    if sort_by not in {"confirmed_at", "root_cause"} or sort_order not in {"asc", "desc"}:
+        raise HTTPException(status_code=422, detail="Unsupported memory sort")
+    sort_column = IncidentOutcome.root_cause if sort_by == "root_cause" else IncidentOutcome.confirmed_at
+    ordering = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+    return list(db.scalars(stmt.order_by(ordering, IncidentOutcome.id)
+                           .offset(offset).limit(limit)))
+
+
+@router.get("/memory/outcomes/{outcome_id}/versions", tags=["memory"])
+def memory_versions(outcome_id: UUID, user: User = Depends(current_user),
+                    db: Session = Depends(get_db)) -> list[dict]:
+    outcome = db.scalar(select(IncidentOutcome).where(
+        IncidentOutcome.id == outcome_id,
+        IncidentOutcome.organization_id == user.organization_id,
+    ))
+    if outcome is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    require_project_role(db, user, outcome.project_id, "viewer")
+    versions = db.scalars(select(IncidentOutcomeVersion).where(
+        IncidentOutcomeVersion.organization_id == user.organization_id,
+        IncidentOutcomeVersion.project_id == outcome.project_id,
+        IncidentOutcomeVersion.outcome_id == outcome_id,
+    ).order_by(IncidentOutcomeVersion.version))
+    return [{"id": str(row.id), "outcome_id": str(row.outcome_id), "version": row.version,
+             "snapshot": row.snapshot, "change_reason": row.change_reason,
+             "actor_user_id": str(row.actor_user_id) if row.actor_user_id else None,
+             "created_at": row.created_at.isoformat()} for row in versions]
+
+
+@router.get("/memory/outcomes/{outcome_id}", response_model=IncidentOutcomeResponse, tags=["memory"])
+def memory_detail(outcome_id: UUID, user: User = Depends(current_user),
+                  db: Session = Depends(get_db)) -> IncidentOutcome:
+    outcome = db.scalar(select(IncidentOutcome).where(
+        IncidentOutcome.id == outcome_id, IncidentOutcome.organization_id == user.organization_id,
+    ))
+    if outcome is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    require_project_role(db, user, outcome.project_id, "viewer")
+    return outcome
+
+
+@router.post("/memory/outcomes/{outcome_id}/correct", response_model=IncidentOutcomeResponse,
+             tags=["memory"])
+def correct_memory(outcome_id: UUID, payload: IncidentOutcomeCorrection,
+                   user: User = Depends(current_user), db: Session = Depends(get_db)) -> IncidentOutcome:
+    outcome = db.scalar(select(IncidentOutcome).where(
+        IncidentOutcome.id == outcome_id,
+        IncidentOutcome.organization_id == user.organization_id,
+    ).with_for_update())
+    if outcome is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    require_project_role(db, user, outcome.project_id, "engineer")
+    outcome.root_cause = payload.root_cause
+    outcome.remediation = payload.remediation
+    outcome.outcome = payload.outcome
+    outcome.lessons = payload.lessons
+    outcome.memory_version += 1
+    outcome.structured_memory = build_confirmed_memory(db, outcome)
+    outcome.memory_status = "pending"
+    outcome.memory_id = None
+    outcome.memory_error = None
+    outcome.memory_next_attempt_at = None
+    outcome.memory_updated_at = datetime.now(timezone.utc)
+    db.flush()
+    db.add(IncidentOutcomeVersion(
+        outcome_id=outcome.id, organization_id=outcome.organization_id,
+        project_id=outcome.project_id, version=outcome.memory_version,
+        snapshot=outcome.structured_memory, change_reason=payload.change_reason,
+        actor_user_id=user.id,
+    ))
+    db.commit()
+    db.refresh(outcome)
+    _retain_outcome(db, outcome)
+    db.refresh(outcome)
+    return outcome
+
+
+@router.get("/memory/conflicts", tags=["memory"])
+def list_memory_conflicts(project_id: UUID, status: str | None = None,
+                          user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[dict]:
+    require_project_role(db, user, project_id, "viewer")
+    stmt = select(MemoryConflict).where(
+        MemoryConflict.organization_id == user.organization_id,
+        MemoryConflict.project_id == project_id,
+    )
+    if status:
+        stmt = stmt.where(MemoryConflict.status == status)
+    rows = db.scalars(stmt.order_by(MemoryConflict.created_at.desc()).limit(200))
+    return [{"id": str(row.id), "project_id": str(row.project_id),
+             "conflict_type": row.conflict_type, "memory_ids": row.memory_ids,
+             "finding": row.finding, "status": row.status,
+             "resolution_note": row.resolution_note,
+             "selected_outcome_id": str(row.selected_outcome_id) if row.selected_outcome_id else None,
+             "reviewed_by": str(row.reviewed_by) if row.reviewed_by else None,
+             "reviewed_at": row.reviewed_at.isoformat() if row.reviewed_at else None,
+             "created_at": row.created_at.isoformat()} for row in rows]
+
+
+@router.post("/memory/critic", tags=["memory"])
+def run_memory_critic(project_id: UUID, user: User = Depends(current_user),
+                      db: Session = Depends(get_db)) -> list[dict]:
+    require_project_role(db, user, project_id, "engineer")
+    rows = detect_memory_conflicts(db, user.organization_id, project_id)
+    return [{"id": str(row.id), "conflict_type": row.conflict_type,
+             "memory_ids": row.memory_ids, "finding": row.finding, "status": row.status}
+            for row in rows]
+
+
+@router.post("/memory/conflicts/{conflict_id}/resolve", tags=["memory"])
+def resolve_memory_conflict(conflict_id: UUID, payload: MemoryConflictResolution,
+                            user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    conflict = db.scalar(select(MemoryConflict).where(
+        MemoryConflict.id == conflict_id,
+        MemoryConflict.organization_id == user.organization_id,
+    ).with_for_update())
+    if conflict is None:
+        raise HTTPException(status_code=404, detail="Conflict not found")
+    require_project_role(db, user, conflict.project_id, "project_admin")
+    if conflict.status != "open":
+        raise HTTPException(status_code=409, detail="Conflict is no longer open")
+    if payload.selected_outcome_id and str(payload.selected_outcome_id) not in conflict.memory_ids:
+        raise HTTPException(status_code=422, detail="Selected outcome is not part of this conflict")
+    conflict.status = "reverification_requested" if payload.request_reverification else "resolved"
+    conflict.resolution_note = payload.resolution_note
+    conflict.selected_outcome_id = payload.selected_outcome_id
+    conflict.reviewed_by = user.id
+    conflict.reviewed_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"id": str(conflict.id), "status": conflict.status,
+            "resolution_note": conflict.resolution_note,
+            "selected_outcome_id": str(conflict.selected_outcome_id) if conflict.selected_outcome_id else None,
+            "reviewed_by": str(conflict.reviewed_by), "reviewed_at": conflict.reviewed_at.isoformat()}
+
+
+@router.get("/memory/architecture", tags=["memory"])
+def memory_architecture(project_id: UUID, component_id: UUID,
+                        user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    require_project_role(db, user, project_id, "viewer")
+    component = db.scalar(select(Component).where(
+        Component.id == component_id, Component.project_id == project_id,
+        Component.organization_id == user.organization_id,
+    ))
+    if component is None:
+        raise HTTPException(status_code=404, detail="Component not found")
+    outcomes = list(db.scalars(select(IncidentOutcome).where(
+        IncidentOutcome.organization_id == user.organization_id,
+        IncidentOutcome.project_id == project_id,
+        IncidentOutcome.component_id == component_id,
+    ).order_by(IncidentOutcome.confirmed_at.desc()).limit(100)))
+    from backend.services.operational_memory import architecture_snapshot, fingerprint_architecture
+    current_state, current_snapshot = architecture_snapshot(db, user.organization_id, component)
+    current_fingerprint = fingerprint_architecture(current_snapshot)
+    incident_ids = {row.incident_id for row in outcomes}
+    incident_titles = dict(db.execute(select(Incident.id, Incident.title).where(
+        Incident.organization_id == user.organization_id,
+        Incident.project_id == project_id,
+        Incident.id.in_(incident_ids),
+    )).all()) if incident_ids else {}
+    event_rows = list(db.scalars(select(ArchitectureEvent).where(
+        ArchitectureEvent.organization_id == user.organization_id,
+        ArchitectureEvent.project_id == project_id,
+        ArchitectureEvent.component_id == component_id,
+        ArchitectureEvent.environment == component.environment,
+        ArchitectureEvent.region == component.region,
+    ).order_by(ArchitectureEvent.valid_from, ArchitectureEvent.sequence_no).limit(200)))
+    related_component_ids = {row.related_component_id for row in event_rows if row.related_component_id}
+    related_component_names = dict(db.execute(select(Component.id, Component.name).where(
+        Component.organization_id == user.organization_id,
+        Component.project_id == project_id,
+        Component.id.in_(related_component_ids),
+    )).all()) if related_component_ids else {}
+    current_dependencies = set(current_snapshot.get("dependencies", []))
+    history = []
+    for row in outcomes:
+        memory = row.structured_memory or {}
+        historical = memory.get("architecture_snapshot")
+        historical = historical if isinstance(historical, dict) else {}
+        old_dependencies = set(map(str, historical.get("dependencies", [])))
+        changed_fields = sorted(
+            key for key in set(historical) | set(current_snapshot)
+            if historical.get(key) != current_snapshot.get(key)
+        )
+        history.append({
+            "outcome_id": str(row.id), "incident_id": str(row.incident_id),
+            "incident_title": incident_titles.get(row.incident_id),
+            "confirmed_at": row.confirmed_at.isoformat(),
+            "historical_fingerprint": memory.get("architecture_fingerprint"),
+            "historical_snapshot": historical or None,
+            "changed": bool(memory.get("architecture_fingerprint") and
+                            memory.get("architecture_fingerprint") != current_fingerprint),
+            "changed_fields": changed_fields,
+            "added_dependencies": sorted(current_dependencies - old_dependencies),
+            "removed_dependencies": sorted(old_dependencies - current_dependencies),
+            "remediation": row.remediation, "outcome": row.outcome,
+            "evidence_ids": memory.get("evidence_ids", []),
+            "architecture_event_ids": memory.get("provenance", {}).get("architecture_event_ids", []),
+            "remediation_applicability": "not_evaluated",
+            "relevance_explanation": (
+                "Historical confirmed incident is for this component; structural differences are compared "
+                "against persisted architecture events and do not establish remediation applicability."
+            ),
+        })
+    return {"component_id": str(component.id), "environment": component.environment,
+            "current_architecture": current_snapshot,
+            "current_fingerprint": current_fingerprint,
+            "current_event_ids": [str(event_id) for event_id in current_state.event_ids],
+            "architecture_events": [{
+                "id": str(event.id), "event_kind": event.event_kind,
+                "valid_from": event.valid_from.isoformat(), "recorded_at": event.recorded_at.isoformat(),
+                "related_component_id": str(event.related_component_id) if event.related_component_id else None,
+                "related_component_name": related_component_names.get(event.related_component_id),
+                "attribute_path": event.attribute_path, "value": event.value,
+                "evidence_id": str(event.evidence_id), "note": event.note,
+            } for event in event_rows], "history": history}
+
+
+@router.get("/memory/remediation", response_model=list[RemediationEffectivenessResponse], tags=["memory"])
+def list_remediation_effectiveness(project_id: UUID, user: User = Depends(current_user),
+                                   db: Session = Depends(get_db)) -> list[RemediationEffectiveness]:
+    require_project_role(db, user, project_id, "viewer")
+    return list(db.scalars(select(RemediationEffectiveness).where(
+        RemediationEffectiveness.organization_id == user.organization_id,
+        RemediationEffectiveness.project_id == project_id,
+    ).order_by(RemediationEffectiveness.applied_at.desc()).limit(200)))
+
+
+@router.post("/memory/remediation", response_model=RemediationEffectivenessResponse,
+             status_code=201, tags=["memory"])
+def record_remediation_execution(project_id: UUID, payload: RemediationEffectivenessCreate,
+                                 user: User = Depends(current_user), db: Session = Depends(get_db)) -> RemediationEffectiveness:
+    require_project_role(db, user, project_id, "engineer")
+    remediation = db.scalar(select(Remediation).where(
+        Remediation.id == payload.remediation_id, Remediation.organization_id == user.organization_id,
+        Remediation.project_id == project_id,
+    ))
+    incident = db.scalar(select(Incident).where(
+        Incident.id == payload.incident_id, Incident.organization_id == user.organization_id,
+        Incident.project_id == project_id,
+    ))
+    component = db.scalar(select(Component).where(
+        Component.id == payload.component_id, Component.organization_id == user.organization_id,
+        Component.project_id == project_id,
+    ))
+    if remediation is None or incident is None or component is None:
+        raise HTTPException(status_code=404, detail="Remediation, incident, or component not found in project")
+    if payload.evidence_ids:
+        matching = set(db.scalars(select(EvidenceRecord.id).where(
+            EvidenceRecord.id.in_(payload.evidence_ids),
+            EvidenceRecord.organization_id == user.organization_id,
+            EvidenceRecord.incident_id == incident.id,
+            EvidenceRecord.component_id == component.id,
+        )))
+        if matching != set(payload.evidence_ids):
+            raise HTTPException(status_code=422, detail="Evidence references must belong to this incident and component")
+    record = RemediationEffectiveness(
+        organization_id=user.organization_id, project_id=project_id,
+        remediation_id=remediation.id, incident_id=incident.id, component_id=component.id,
+        recorded_by=user.id, applied_at=payload.applied_at,
+        before_metrics=payload.before_metrics, after_metrics=payload.after_metrics,
+        evidence_ids=[str(item) for item in payload.evidence_ids],
+        recovery_status=payload.recovery_status,
+        recurred_at=payload.recurred_at,
+        time_to_recovery_seconds=payload.time_to_recovery_seconds,
+        effectiveness="unverified",
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+@router.post("/memory/remediation/{record_id}/review",
+             response_model=RemediationEffectivenessResponse, tags=["memory"])
+def review_remediation_effectiveness(record_id: UUID, payload: RemediationEffectivenessReview,
+                                     user: User = Depends(current_user),
+                                     db: Session = Depends(get_db)) -> RemediationEffectiveness:
+    record = db.scalar(select(RemediationEffectiveness).where(
+        RemediationEffectiveness.id == record_id,
+        RemediationEffectiveness.organization_id == user.organization_id,
+    ).with_for_update())
+    if record is None:
+        raise HTTPException(status_code=404, detail="Remediation record not found")
+    require_project_role(db, user, record.project_id, "engineer")
+    fresh_after = max(record.applied_at, datetime.now(timezone.utc) - timedelta(hours=24))
+    evidence = list(db.scalars(select(EvidenceRecord).where(
+        EvidenceRecord.id.in_(payload.evidence_ids),
+        EvidenceRecord.organization_id == user.organization_id,
+        EvidenceRecord.incident_id == record.incident_id,
+        EvidenceRecord.component_id == record.component_id,
+        EvidenceRecord.authority == "authoritative",
+        EvidenceRecord.source_kind == "provider",
+        EvidenceRecord.verified_at.is_not(None),
+        EvidenceRecord.observed_at >= fresh_after,
+    )))
+    if {item.id for item in evidence} != set(payload.evidence_ids):
+        raise HTTPException(status_code=422, detail="Review requires authoritative, verified evidence from this incident and component")
+    if record.recovery_status == "unknown":
+        raise HTTPException(status_code=422, detail="Recovery status must be recorded before effectiveness review")
+    record.evidence_ids = [str(item) for item in payload.evidence_ids]
+    record.effectiveness = payload.effectiveness
+    record.verified_by = user.id
+    record.verified_at = datetime.now(timezone.utc)
+    record.verification_method = "human_review_of_authoritative_evidence"
+    record.review_note = payload.review_note
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+@router.post("/memory/remediation/{record_id}/recurrence",
+             response_model=RemediationEffectivenessResponse, tags=["memory"])
+def review_remediation_recurrence(record_id: UUID, payload: RemediationRecurrenceObservation,
+                                  user: User = Depends(current_user),
+                                  db: Session = Depends(get_db)) -> RemediationEffectiveness:
+    """Record a human-reviewed, evidence-backed observation in the fixed 30-day window."""
+    record = db.scalar(select(RemediationEffectiveness).where(
+        RemediationEffectiveness.id == record_id,
+        RemediationEffectiveness.organization_id == user.organization_id,
+    ).with_for_update())
+    if record is None:
+        raise HTTPException(status_code=404, detail="Remediation record not found")
+    require_project_role(db, user, record.project_id, "engineer")
+    now = datetime.now(timezone.utc)
+    window_end = record.applied_at + timedelta(days=record.recurrence_window_days)
+    if payload.observed_through > now or payload.observed_through < record.applied_at:
+        raise HTTPException(status_code=422, detail="Observation time must fall between application and now")
+    if payload.recurrence_incident_id:
+        if payload.recurrence_incident_id == record.incident_id or payload.observed_through > window_end:
+            raise HTTPException(status_code=422, detail="Recurrence incident must occur within the observation window")
+        recurrence_incident = db.scalar(select(Incident).where(
+            Incident.id == payload.recurrence_incident_id,
+            Incident.organization_id == user.organization_id,
+            Incident.project_id == record.project_id,
+        ))
+        if recurrence_incident is None:
+            raise HTTPException(status_code=422, detail="Recurrence incident must belong to this project")
+    elif payload.observed_through < window_end:
+        raise HTTPException(status_code=422, detail="A no-recurrence result requires the complete 30-day observation window")
+    evidence = list(db.scalars(select(EvidenceRecord).join(
+        Incident, Incident.id == EvidenceRecord.incident_id,
+    ).where(
+        EvidenceRecord.id.in_(payload.evidence_ids),
+        EvidenceRecord.organization_id == user.organization_id,
+        Incident.organization_id == user.organization_id,
+        Incident.project_id == record.project_id,
+        EvidenceRecord.component_id == record.component_id,
+        EvidenceRecord.authority == "authoritative",
+        EvidenceRecord.source_kind == "provider",
+        EvidenceRecord.verified_at.is_not(None),
+        EvidenceRecord.observed_at >= record.applied_at,
+        EvidenceRecord.observed_at <= payload.observed_through,
+        *([EvidenceRecord.incident_id == payload.recurrence_incident_id]
+          if payload.recurrence_incident_id else []),
+    )))
+    if {item.id for item in evidence} != set(payload.evidence_ids):
+        raise HTTPException(status_code=422, detail="Recurrence requires verified authoritative provider evidence in this project, component, and observation window")
+    record.recurred_at = payload.observed_through if payload.recurrence_incident_id else None
+    record.recurrence_observed_through = payload.observed_through
+    record.recurrence_evidence_ids = [str(item) for item in payload.evidence_ids]
+    record.recurrence_reviewed_by = user.id
+    record.recurrence_reviewed_at = now
+    db.commit()
+    db.refresh(record)
+    return record
+
+
 @router.post("/outcomes/{outcome_id}/retain", response_model=IncidentOutcomeResponse, tags=["memory"])
 def retry_outcome_retention(outcome_id: UUID, user: User = Depends(current_user),
                             db: Session = Depends(get_db)) -> IncidentOutcome:
@@ -1077,6 +1580,8 @@ def retry_outcome_retention(outcome_id: UUID, user: User = Depends(current_user)
     require_project_role(db, user, record.project_id, "engineer")
     if record.memory_status == "retained":
         return record
+    if record.memory_status == "processing":
+        raise HTTPException(status_code=409, detail="A retention attempt is already processing")
     _retain_outcome(db, record)
     db.refresh(record)
     return record

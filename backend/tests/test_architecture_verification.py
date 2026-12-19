@@ -146,7 +146,7 @@ def test_canonical_partial_migration_temporal_rollback_and_audited_verdicts(post
                  "source": "postgresql_fallback", "text": "Historical pool remediation: bounded direct PostgreSQL pool.",
                  "provenance": {"outcome_id": "outcome-orders", "incident_id": "historical-orders"}}]
     monkeypatch.setattr(investigation_service, "recall_local_experiences", lambda *args, **kwargs: recalled)
-    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content, document_id=None, project_id=None: "memory-orders")
+    monkeypatch.setattr(api_module, "retain_outcome", lambda org_id, content, document_id=None, project_id=None, metadata=None: "memory-orders")
     monkeypatch.setattr(config_module, "get_settings", lambda: SimpleNamespace(hindsight_api_key=object()))
     client, sessions = postgres_api
     org, headers, project_id = _auth_and_project(client)
