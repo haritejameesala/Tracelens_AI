@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     groq_base_url: str = "https://api.groq.com/openai/v1"
     hindsight_api_key: SecretStr | None = None
-    hindsight_base_url: str = "https://api.hindsight.ai"
+    hindsight_base_url: str = "https://api.hindsight.vectorize.io"
     prometheus_url: str | None = None
     tempo_url: str | None = None
     loki_url: str | None = None
