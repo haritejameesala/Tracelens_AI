@@ -385,7 +385,7 @@ def _hypothesize(state: InvestigationState) -> dict[str, Any]:
     memories, memory_status = _recall_hindsight(state)
     facts = _model_facts(state["facts"])
     model_memories = [{"id": item.get("id"), "text": str(item.get("text", ""))[:300]}
-                      for item in memories[:3] if isinstance(item, dict)]
+                      for item in memories[:3] if isinstance(item, dict) and item.get("scope_verified") is True]
     base = {"facts": facts, "historical_memory": model_memories}
     model_status = "evidence_only"
     hypotheses: list[dict[str, Any]] = []
