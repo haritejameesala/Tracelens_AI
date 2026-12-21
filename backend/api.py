@@ -450,6 +450,8 @@ def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = De
                                         User.email == invitation.email).with_for_update())
     is_new_user = user is None
     if user is None:
+        if len(payload.password) < 12:
+            raise HTTPException(status_code=422, detail="New account passwords must contain at least 12 characters")
         user = User(organization_id=invitation.organization_id, email=invitation.email,
                     password_hash=hash_password(payload.password), role="member")
         db.add(user)
