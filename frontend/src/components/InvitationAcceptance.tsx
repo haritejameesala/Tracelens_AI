@@ -34,8 +34,8 @@ export function InvitationAcceptance({ token }: { token: string }) {
       <div className="eyebrow">TRACE LENS 2.0 · PROJECT INVITATION</div>
       <h1>{accepted ? 'Invitation accepted' : 'Join your project'}</h1>
       {accepted
-        ? <><p>Your account has been added to the invited project. Sign in using the invited email and the password you just created.</p><a className="tl-primary" href="/">Continue to sign in</a></>
-        : <><p>Choose a password to accept your TraceLens project invitation. Your invited email address is verified by the invitation token.</p>
+        ? <><p>Your account has been added to the invited project. Sign in using the invited email. If you already had a TraceLens account in this organization, continue using your existing password.</p><a className="tl-primary" href="/">Continue to sign in</a></>
+        : <><p>Accept your TraceLens project invitation. If this is your first account in this organization, choose a password. Existing users keep their current password. Your invited email is verified by the invitation token.</p>
           <form onSubmit={submit} className="tl-form">
             <label>Password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={password} onChange={e=>setPassword(e.target.value)}/></label>
             <label>Confirm password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)}/></label>
