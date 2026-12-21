@@ -22,23 +22,13 @@
 </p>
 
 
-## Project invitation email setup
+## Judge and team invitations
 
-Project invitations can be delivered automatically through [Resend](https://resend.com/).
+Project administrators can invite a person from **Team & settings → Invitations**. The admin enters the invitee's email and project role; TraceLens generates a one-time invitation secret and displays it once. Copy the secret and share it privately with that person.
 
-Configure these variables on the **backend Railway service**:
+The invited person opens the login page, selects **Have an invitation secret? Accept invitation**, pastes the secret, and creates a password. The secret expires after seven days and can only be used once. For a new account, TraceLens creates the account and signs the person in automatically. If the invited email already has an account in the organization, the invitation adds project access and the person signs in with their existing password.
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `RESEND_API_KEY` | Yes, for email delivery | Resend API key. Keep it in Railway variables; never commit it. |
-| `EMAIL_FROM` | Yes, for production | Verified sender, e.g. `TraceLens <invites@your-verified-domain.com>`. |
-| `APP_PUBLIC_URL` | Yes, for production | Public frontend origin, e.g. `https://tracelens-frontend-production.up.railway.app`. |
-
-The sender domain must be verified in Resend before sending to arbitrary judge addresses. The default Resend onboarding sender is suitable only for Resend's restricted testing flow.
-
-When `RESEND_API_KEY` is configured, creating a project invitation sends an email containing a seven-day acceptance link. The recipient opens the link, chooses a password of at least 12 characters, and is added to the invited project with the selected role. Existing organization users retain their existing password and can sign in with it after accepting.
-
-If no Resend key is configured, TraceLens preserves the manual-delivery fallback: the admin UI displays the one-time invitation token, which must be delivered privately and submitted through the invitation acceptance API. No email is sent in this mode.
+The invitation secret is a bearer credential: anyone who obtains it can claim that invitation. Do not publish it in the repository, screenshots, public chat, or a public README. Share it directly with the intended recipient.
 
 ## Why TraceLens?
 
