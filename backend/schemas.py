@@ -10,7 +10,7 @@ class RegisterRequest(BaseModel):
     organization_name: str = Field(min_length=2, max_length=200)
     organization_slug: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=100)
     email: EmailStr
-    password: str = Field(min_length=12, max_length=128)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class LoginRequest(BaseModel):
