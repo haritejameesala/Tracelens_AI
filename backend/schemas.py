@@ -80,7 +80,8 @@ class ProjectInvitationResponse(BaseModel):
     email: EmailStr
     role: str
     project_id: UUID
-    invitation_token: str
+    invitation_token: str | None = None
+    email_sent: bool = False
     expires_at: datetime
 
 
