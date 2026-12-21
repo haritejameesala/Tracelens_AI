@@ -188,3 +188,11 @@ export function investigateIncident(token: string, incidentId: string, component
 export function getComponentTelemetry(token: string, component: ComponentRecord): Promise<ComponentTelemetry> {
   return apiRequest(`/api/v1/telemetry/components/${component.id}`, token)
 }
+
+
+export async function acceptProjectInvitation(invitationToken: string, password: string): Promise<void> {
+  await apiRequest<void>('/api/v1/invitations/accept', undefined, {
+    method: 'POST',
+    body: JSON.stringify({ invitation_token: invitationToken, password }),
+  })
+}
