@@ -12,7 +12,6 @@ from sqlalchemy import exists, func, literal_column, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.config import get_settings
 from backend.database import get_db
 from backend.models import (
     Alert,
@@ -390,43 +389,11 @@ def create_project_invitation(project_id: UUID, payload: ProjectInvitationCreate
         created_by=user.id,
     )
     db.add(invitation)
-    db.flush()
-    settings = get_settings()
-    email_sent = False
-    if settings.resend_api_key:
-        accept_url = f"{settings.app_public_url.rstrip('/')}/invite?token={token}"
-        organization = db.get(Organization, user.organization_id)
-        try:
-            response = httpx.post(
-                "https://api.resend.com/emails",
-                headers={"Authorization": f"Bearer {settings.resend_api_key.get_secret_value()}",
-                         "Content-Type": "application/json"},
-                json={
-                    "from": settings.email_from,
-                    "to": [str(payload.email)],
-                    "subject": f"You've been invited to {organization.name if organization else 'TraceLens'}",
-                    "html": (
-                        f"<p>You have been invited to the TraceLens project "
-                        f"<strong>{project.name}</strong> as <strong>{payload.role}</strong>.</p>"
-                        f"<p><a href=\"{accept_url}\">Accept invitation</a></p>"
-                        "<p>This link expires in 7 days. If you were not expecting this invitation, "
-                        "you can ignore this email.</p>"
-                    ),
-                },
-                timeout=10.0,
-            )
-            response.raise_for_status()
-            email_sent = True
-        except httpx.HTTPError as exc:
-            db.rollback()
-            logger.exception("Project invitation email delivery failed")
-            raise HTTPException(status_code=502, detail="Invitation email could not be delivered. Check email provider configuration and try again.") from exc
     db.commit()
     db.refresh(invitation)
-    # Without an email provider, retain the secure one-time manual-delivery fallback.
+    # The raw token is returned once to the administrator for private delivery.
     return {"id": invitation.id, "email": invitation.email, "role": invitation.role,
-            "project_id": project_id, "invitation_token": None if email_sent else token,
-            "email_sent": email_sent, "expires_at": invitation.expires_at}
+            "project_id": project_id, "invitation_token": token, "expires_at": invitation.expires_at}
 
 
 @router.get("/projects/{project_id}/invitations", response_model=list[ProjectInvitationSummary], tags=["team"])
@@ -468,8 +435,8 @@ def revoke_project_invitation(project_id: UUID, invitation_id: UUID,
     db.commit()
 
 
-@router.post("/invitations/accept", status_code=204, tags=["team"])
-def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = Depends(get_db)) -> None:
+@router.post("/invitations/accept", tags=["team"])
+def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = Depends(get_db)) -> dict:
     token_hash = hashlib.sha256(payload.invitation_token.encode()).hexdigest()
     invitation = db.scalar(select(ProjectInvitation).where(
         ProjectInvitation.token_hash == token_hash,
@@ -481,6 +448,7 @@ def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = De
         raise HTTPException(status_code=404, detail="Invitation is invalid, expired, or already accepted")
     user = db.scalar(select(User).where(User.organization_id == invitation.organization_id,
                                         User.email == invitation.email).with_for_update())
+    is_new_user = user is None
     if user is None:
         user = User(organization_id=invitation.organization_id, email=invitation.email,
                     password_hash=hash_password(payload.password), role="member")
@@ -496,6 +464,15 @@ def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = De
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="User already has access to this project") from exc
+    if is_new_user:
+        access_token, expires = issue_token(user)
+        organization = db.get(Organization, invitation.organization_id)
+        return {"access_token": access_token, "expires_in": expires,
+                "organization_slug": organization.slug if organization else "",
+                "email": user.email, "requires_existing_login": False}
+    return {"access_token": None, "expires_in": 0, "organization_slug": "",
+            "email": user.email, "requires_existing_login": True}
+
 
 
 @router.post("/alert-ingest-keys", response_model=AlertIngestKeyResponse,
