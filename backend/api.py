@@ -456,6 +456,8 @@ def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = De
                     password_hash=hash_password(payload.password), role="member")
         db.add(user)
         db.flush()
+    elif not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="This email already has an account. Enter its existing password to accept the invitation.")
     membership = ProjectMembership(organization_id=invitation.organization_id,
                                    project_id=invitation.project_id, user_id=user.id,
                                    role=invitation.role)
