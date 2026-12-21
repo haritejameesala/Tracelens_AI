@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     auth_secret: str = "local-development-secret-change-before-deploy-32chars"
     access_token_minutes: int = 30
     groq_api_key: SecretStr | None = None
+    resend_api_key: SecretStr | None = None
+    email_from: str = "TraceLens <onboarding@resend.dev>"
+    app_public_url: str = "http://localhost:5173"
     groq_base_url: str = "https://api.groq.com/openai/v1"
     hindsight_api_key: SecretStr | None = None
     hindsight_base_url: str = "https://api.hindsight.vectorize.io"
