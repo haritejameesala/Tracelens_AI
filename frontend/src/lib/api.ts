@@ -190,8 +190,16 @@ export function getComponentTelemetry(token: string, component: ComponentRecord)
 }
 
 
-export async function acceptProjectInvitation(invitationToken: string, password: string): Promise<void> {
-  await apiRequest<void>('/api/v1/invitations/accept', undefined, {
+export interface InvitationAcceptance {
+  access_token: string | null
+  expires_in: number
+  organization_slug: string
+  email: string
+  requires_existing_login: boolean
+}
+
+export async function acceptProjectInvitation(invitationToken: string, password: string): Promise<InvitationAcceptance> {
+  return apiRequest<InvitationAcceptance>('/api/v1/invitations/accept', undefined, {
     method: 'POST',
     body: JSON.stringify({ invitation_token: invitationToken, password }),
   })
