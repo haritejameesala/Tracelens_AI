@@ -436,10 +436,13 @@ def test_access_admin_org_update_membership_and_invitation_lifecycle(postgres_ap
         f"/api/v1/projects/{second_project['id']}/invitations", headers=root_headers,
         json={"project_id": second_project["id"], "email": member_email, "role": "engineer"},
     ).json()
-    assert client.post("/api/v1/invitations/accept", json={
+    second_acceptance = client.post("/api/v1/invitations/accept", json={
         "invitation_token": second_invite["invitation_token"],
-        "password": "a-long-ignored-password",
-    }).status_code == 200
+        # Existing users must prove account ownership with their current password.
+        "password": "a-long-invited-member-password",
+    })
+    assert second_acceptance.status_code == 200, second_acceptance.text
+    assert second_acceptance.json()["requires_existing_login"] is True
     invited_member_id = next(
         row["user_id"] for row in client.get(
             f"/api/v1/projects/{project_id}/members", headers=root_headers,
