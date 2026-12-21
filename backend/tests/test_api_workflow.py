@@ -198,7 +198,7 @@ def test_alert_correlation_followups_project_invites_and_investigation_queue(pos
     assert client.post("/api/v1/invitations/accept", json={
         "invitation_token": invitation.json()["invitation_token"],
         "password": "another-long-test-password-456",
-    }).status_code == 204
+    }).status_code == 200
     engineer_token = client.post("/api/v1/auth/login", json={
         "organization_slug": slug, "email": "engineer@example.com",
         "password": "another-long-test-password-456",
@@ -315,7 +315,7 @@ def test_project_update_is_authorized_and_organization_scoped(postgres_api) -> N
     assert client.post("/api/v1/invitations/accept", json={
         "invitation_token": admin_invitation["invitation_token"],
         "password": "a-long-project-admin-password",
-    }).status_code == 204
+    }).status_code == 200
     project_admin_token = client.post("/api/v1/auth/login", json={
         "organization_slug": org_slug, "email": "project-admin@example.com",
         "password": "a-long-project-admin-password",
@@ -333,7 +333,7 @@ def test_project_update_is_authorized_and_organization_scoped(postgres_api) -> N
     assert client.post("/api/v1/invitations/accept", json={
         "invitation_token": invitation["invitation_token"],
         "password": "a-long-viewer-password",
-    }).status_code == 204
+    }).status_code == 200
     viewer_token = client.post("/api/v1/auth/login", json={
         "organization_slug": org_slug, "email": "viewer@example.com",
         "password": "a-long-viewer-password",
@@ -416,7 +416,7 @@ def test_access_admin_org_update_membership_and_invitation_lifecycle(postgres_ap
     assert client.post("/api/v1/invitations/accept", json={
         "invitation_token": accepted_invite["invitation_token"],
         "password": "a-long-invited-member-password",
-    }).status_code == 204
+    }).status_code == 200
     member_email = f"member-{suffix}@example.com"
     member_token = client.post("/api/v1/auth/login", json={
         "organization_slug": org_slug, "email": member_email,
@@ -436,10 +436,13 @@ def test_access_admin_org_update_membership_and_invitation_lifecycle(postgres_ap
         f"/api/v1/projects/{second_project['id']}/invitations", headers=root_headers,
         json={"project_id": second_project["id"], "email": member_email, "role": "engineer"},
     ).json()
-    assert client.post("/api/v1/invitations/accept", json={
+    second_acceptance = client.post("/api/v1/invitations/accept", json={
         "invitation_token": second_invite["invitation_token"],
-        "password": "a-long-ignored-password",
-    }).status_code == 204
+        # Existing users must prove account ownership with their current password.
+        "password": "a-long-invited-member-password",
+    })
+    assert second_acceptance.status_code == 200, second_acceptance.text
+    assert second_acceptance.json()["requires_existing_login"] is True
     invited_member_id = next(
         row["user_id"] for row in client.get(
             f"/api/v1/projects/{project_id}/members", headers=root_headers,

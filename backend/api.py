@@ -391,7 +391,7 @@ def create_project_invitation(project_id: UUID, payload: ProjectInvitationCreate
     db.add(invitation)
     db.commit()
     db.refresh(invitation)
-    # The token is returned once for delivery by an organization's approved channel.
+    # The raw token is returned once to the administrator for private delivery.
     return {"id": invitation.id, "email": invitation.email, "role": invitation.role,
             "project_id": project_id, "invitation_token": token, "expires_at": invitation.expires_at}
 
@@ -435,8 +435,8 @@ def revoke_project_invitation(project_id: UUID, invitation_id: UUID,
     db.commit()
 
 
-@router.post("/invitations/accept", status_code=204, tags=["team"])
-def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = Depends(get_db)) -> None:
+@router.post("/invitations/accept", tags=["team"])
+def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = Depends(get_db)) -> dict:
     token_hash = hashlib.sha256(payload.invitation_token.encode()).hexdigest()
     invitation = db.scalar(select(ProjectInvitation).where(
         ProjectInvitation.token_hash == token_hash,
@@ -448,11 +448,16 @@ def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = De
         raise HTTPException(status_code=404, detail="Invitation is invalid, expired, or already accepted")
     user = db.scalar(select(User).where(User.organization_id == invitation.organization_id,
                                         User.email == invitation.email).with_for_update())
+    is_new_user = user is None
     if user is None:
+        if len(payload.password) < 12:
+            raise HTTPException(status_code=422, detail="New account passwords must contain at least 12 characters")
         user = User(organization_id=invitation.organization_id, email=invitation.email,
                     password_hash=hash_password(payload.password), role="member")
         db.add(user)
         db.flush()
+    elif not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="This email already has an account. Enter its existing password to accept the invitation.")
     membership = ProjectMembership(organization_id=invitation.organization_id,
                                    project_id=invitation.project_id, user_id=user.id,
                                    role=invitation.role)
@@ -463,6 +468,15 @@ def accept_project_invitation(payload: ProjectInvitationAccept, db: Session = De
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="User already has access to this project") from exc
+    if is_new_user:
+        access_token, expires = issue_token(user)
+        organization = db.get(Organization, invitation.organization_id)
+        return {"access_token": access_token, "expires_in": expires,
+                "organization_slug": organization.slug if organization else "",
+                "email": user.email, "requires_existing_login": False}
+    return {"access_token": None, "expires_in": 0, "organization_slug": "",
+            "email": user.email, "requires_existing_login": True}
+
 
 
 @router.post("/alert-ingest-keys", response_model=AlertIngestKeyResponse,

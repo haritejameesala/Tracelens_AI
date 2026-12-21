@@ -21,6 +21,15 @@
   <img src="https://img.shields.io/badge/PostgreSQL-durable%20state-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL">
 </p>
 
+
+## Judge and team invitations
+
+Project administrators can invite a person from **Team & settings → Invitations**. The admin enters the invitee's email and project role; TraceLens generates a one-time invitation secret and displays it once. Copy the secret and share it privately with that person.
+
+The invited person opens the login page, selects **Have an invitation secret? Accept invitation**, pastes the secret, and creates a password. The secret expires after seven days and can only be used once. For a new account, TraceLens creates the account and signs the person in automatically. If the invited email already has an account in the organization, the invitation adds project access and the person signs in with their existing password.
+
+The invitation secret is a bearer credential: anyone who obtains it can claim that invitation. Do not publish it in the repository, screenshots, public chat, or a public README. Share it directly with the intended recipient.
+
 ## Why TraceLens?
 
 Incident teams repeatedly reconstruct context that was already discovered during previous outages. Root causes, working remediations and the conditions under which they worked often remain buried in post-mortems.

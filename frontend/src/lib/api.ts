@@ -188,3 +188,19 @@ export function investigateIncident(token: string, incidentId: string, component
 export function getComponentTelemetry(token: string, component: ComponentRecord): Promise<ComponentTelemetry> {
   return apiRequest(`/api/v1/telemetry/components/${component.id}`, token)
 }
+
+
+export interface InvitationAcceptance {
+  access_token: string | null
+  expires_in: number
+  organization_slug: string
+  email: string
+  requires_existing_login: boolean
+}
+
+export async function acceptProjectInvitation(invitationToken: string, password: string): Promise<InvitationAcceptance> {
+  return apiRequest<InvitationAcceptance>('/api/v1/invitations/accept', undefined, {
+    method: 'POST',
+    body: JSON.stringify({ invitation_token: invitationToken, password }),
+  })
+}
