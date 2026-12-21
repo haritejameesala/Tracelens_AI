@@ -21,6 +21,25 @@
   <img src="https://img.shields.io/badge/PostgreSQL-durable%20state-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL">
 </p>
 
+
+## Project invitation email setup
+
+Project invitations can be delivered automatically through [Resend](https://resend.com/).
+
+Configure these variables on the **backend Railway service**:
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `RESEND_API_KEY` | Yes, for email delivery | Resend API key. Keep it in Railway variables; never commit it. |
+| `EMAIL_FROM` | Yes, for production | Verified sender, e.g. `TraceLens <invites@your-verified-domain.com>`. |
+| `APP_PUBLIC_URL` | Yes, for production | Public frontend origin, e.g. `https://tracelens-frontend-production.up.railway.app`. |
+
+The sender domain must be verified in Resend before sending to arbitrary judge addresses. The default Resend onboarding sender is suitable only for Resend's restricted testing flow.
+
+When `RESEND_API_KEY` is configured, creating a project invitation sends an email containing a seven-day acceptance link. The recipient opens the link, chooses a password of at least 12 characters, and is added to the invited project with the selected role. Existing organization users retain their existing password and can sign in with it after accepting.
+
+If no Resend key is configured, TraceLens preserves the manual-delivery fallback: the admin UI displays the one-time invitation token, which must be delivered privately and submitted through the invitation acceptance API. No email is sent in this mode.
+
 ## Why TraceLens?
 
 Incident teams repeatedly reconstruct context that was already discovered during previous outages. Root causes, working remediations and the conditions under which they worked often remain buried in post-mortems.
