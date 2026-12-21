@@ -12,6 +12,7 @@ from sqlalchemy import exists, func, literal_column, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.config import get_settings
 from backend.database import get_db
 from backend.models import (
     Alert,
@@ -389,11 +390,43 @@ def create_project_invitation(project_id: UUID, payload: ProjectInvitationCreate
         created_by=user.id,
     )
     db.add(invitation)
+    db.flush()
+    settings = get_settings()
+    email_sent = False
+    if settings.resend_api_key:
+        accept_url = f"{settings.app_public_url.rstrip('/')}/invite?token={token}"
+        organization = db.get(Organization, user.organization_id)
+        try:
+            response = httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {settings.resend_api_key.get_secret_value()}",
+                         "Content-Type": "application/json"},
+                json={
+                    "from": settings.email_from,
+                    "to": [str(payload.email)],
+                    "subject": f"You've been invited to {organization.name if organization else 'TraceLens'}",
+                    "html": (
+                        f"<p>You have been invited to the TraceLens project "
+                        f"<strong>{project.name}</strong> as <strong>{payload.role}</strong>.</p>"
+                        f"<p><a href=\"{accept_url}\">Accept invitation</a></p>"
+                        "<p>This link expires in 7 days. If you were not expecting this invitation, "
+                        "you can ignore this email.</p>"
+                    ),
+                },
+                timeout=10.0,
+            )
+            response.raise_for_status()
+            email_sent = True
+        except httpx.HTTPError as exc:
+            db.rollback()
+            logger.exception("Project invitation email delivery failed")
+            raise HTTPException(status_code=502, detail="Invitation email could not be delivered. Check email provider configuration and try again.") from exc
     db.commit()
     db.refresh(invitation)
-    # The token is returned once for delivery by an organization's approved channel.
+    # Without an email provider, retain the secure one-time manual-delivery fallback.
     return {"id": invitation.id, "email": invitation.email, "role": invitation.role,
-            "project_id": project_id, "invitation_token": token, "expires_at": invitation.expires_at}
+            "project_id": project_id, "invitation_token": None if email_sent else token,
+            "email_sent": email_sent, "expires_at": invitation.expires_at}
 
 
 @router.get("/projects/{project_id}/invitations", response_model=list[ProjectInvitationSummary], tags=["team"])
